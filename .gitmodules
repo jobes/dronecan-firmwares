@@ -1,0 +1,3 @@
+[submodule "Thirdparty/libcanard"]
+	path = Thirdparty/libcanard
+	url = https://github.com/dronecan/libcanard
