@@ -187,6 +187,23 @@ uint64_t dronecan_micros(void)
     return (s_port != NULL && s_port->micros != NULL) ? s_port->micros() : 0U;
 }
 
+/* The port is a parameter, not s_port: the watchdog has to start before dronecan_init(). */
+void dronecan_watchdog_start(const DroneCanPort *port, uint32_t timeout_ms)
+{
+    if ((port != NULL) && (port->watchdog_init != NULL))
+    {
+        port->watchdog_init(timeout_ms);
+    }
+}
+
+void dronecan_watchdog_kick(void)
+{
+    if ((s_port != NULL) && (s_port->watchdog_kick != NULL))
+    {
+        s_port->watchdog_kick();
+    }
+}
+
 CanardInstance *dronecan_instance(void)
 {
     return &s_canard;
@@ -283,6 +300,11 @@ bool dronecan_restart_pending(void)
 void dronecan_report_bus_off(void)
 {
     s_stats.bus_off_count++;
+}
+
+void dronecan_report_rx_lost(void)
+{
+    s_stats.rx_lost++;
 }
 
 void dronecan_get_stats(DroneCanStats *out)

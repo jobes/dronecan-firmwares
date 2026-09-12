@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "dronecan.h"
+#include "dronecan_iwdg.h"
 #include "fdcan.h"
 #include "msgs/msg_node_status.h"
 
@@ -10,14 +11,14 @@
 
 static uint32_t dlc_to_bytes(uint32_t dlc)
 {
-    static const uint8_t map[7] = { 12U, 16U, 20U, 24U, 32U, 48U, 64U };
+    static const uint8_t map[7] = {12U, 16U, 20U, 24U, 32U, 48U, 64U};
 
     if (dlc <= 8U)
     {
         return dlc;
     }
     const uint32_t index = dlc - 9U;
-    return (index < 7U) ? (uint32_t) map[index] : 64U;
+    return (index < 7U) ? (uint32_t)map[index] : 64U;
 }
 
 static uint32_t bytes_to_dlc(uint8_t len)
@@ -53,20 +54,100 @@ static uint32_t bytes_to_dlc(uint8_t len)
     return FDCAN_DLC_BYTES_64;
 }
 
-/* Line of the failing HAL call, readable from the debugger. */
-static volatile uint16_t s_init_failed_line;
+/* vendor_specific_status_code layout: bits 15..12 reset reason, bits 11..0 failing
+ * port_init() line. 0 means nothing was recorded. The codes are part of the bus
+ * interface (a GCS may decode them), so they are never renumbered.
+ * 4 = IWDG is what a node that froze has to be able to tell us. */
+#define DRONECAN_STATUS_RESET_SHIFT 12U
+#define DRONECAN_STATUS_LINE_MASK 0x0FFFU
+
+#define DRONECAN_RESET_UNKNOWN 0U
+#define DRONECAN_RESET_POWER 1U    /* BOR or POR/PDR */
+#define DRONECAN_RESET_PIN 2U      /* external NRST */
+#define DRONECAN_RESET_SOFTWARE 3U /* NVIC_SystemReset: RestartNode, OTA handover */
+#define DRONECAN_RESET_IWDG 4U
+#define DRONECAN_RESET_WWDG 5U
+#define DRONECAN_RESET_LOW_POWER 6U
+#define DRONECAN_RESET_OPTION_BYTES 7U
+
+static uint16_t s_reset_reason;
+static bool s_reset_cause_captured;
+/* Sticky failing port source line. The watchdog is armed before port_init(), so its
+ * failure has to survive the clean status write at the end of port_init(). */
+static uint16_t s_failed_line;
+
+/* One reset sets several flags - a cold boot sets PWR and usually PIN as well - so they
+ * are read in priority order. Watchdog first (the interesting case), then the rest; PWR
+ * outranks PIN because the pin is held low by the reset generator during power up. */
+static uint16_t port_reset_reason(void)
+{
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST))
+    {
+        return DRONECAN_RESET_IWDG;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST))
+    {
+        return DRONECAN_RESET_WWDG;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST))
+    {
+        return DRONECAN_RESET_LOW_POWER;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST))
+    {
+        return DRONECAN_RESET_SOFTWARE;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PWRRST))
+    {
+        return DRONECAN_RESET_POWER;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST))
+    {
+        return DRONECAN_RESET_PIN;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_OBLRST))
+    {
+        return DRONECAN_RESET_OPTION_BYTES;
+    }
+    return DRONECAN_RESET_UNKNOWN;
+}
+
+/* The reset flags are sticky, so consume them exactly once: afterwards s_reset_reason is
+ * the only record of why this boot happened. Must run before the first
+ * port_set_vendor_status(), so the reason is already part of that first value. */
+static void port_capture_reset_cause(void)
+{
+    if (s_reset_cause_captured)
+    {
+        return;
+    }
+    s_reset_cause_captured = true;
+
+    s_reset_reason = (uint16_t)(port_reset_reason() << DRONECAN_STATUS_RESET_SHIFT);
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+}
+
+static void port_set_vendor_status(uint16_t line)
+{
+    const uint16_t effective = (s_failed_line != 0U) ? s_failed_line : line;
+
+    dronecan_node_status_set_vendor_status_code(
+        (uint16_t)(s_reset_reason | (effective & DRONECAN_STATUS_LINE_MASK)));
+}
 
 /* Nothing can be received any more, so report it on the bus (health CRITICAL plus the
  * failing line as vendor status) instead of looking alive and deaf, or hanging. */
 static void port_init_failed(uint16_t line)
 {
-    s_init_failed_line = line;
+    s_failed_line = line;
     dronecan_node_status_set_health(DRONECAN_HEALTH_CRITICAL);
-    dronecan_node_status_set_vendor_status_code(line);
+    port_set_vendor_status(line);
 }
 
 static void port_init(void)
 {
+    port_capture_reset_cause();
+
     FDCAN_FilterTypeDef filter;
     memset(&filter, 0, sizeof(filter));
 
@@ -94,7 +175,8 @@ static void port_init(void)
     HAL_NVIC_EnableIRQ(TIM16_FDCAN_IT0_IRQn);
 
     if (HAL_FDCAN_ActivateNotification(&DRONECAN_FDCAN,
-                                       FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_BUS_OFF |
+                                       FDCAN_IT_RX_FIFO0_NEW_MESSAGE |
+                                           FDCAN_IT_RX_FIFO0_MESSAGE_LOST | FDCAN_IT_BUS_OFF |
                                            FDCAN_IT_ERROR_PASSIVE | FDCAN_IT_ERROR_WARNING |
                                            FDCAN_IT_ERROR_LOGGING_OVERFLOW,
                                        0U) != HAL_OK)
@@ -106,7 +188,11 @@ static void port_init(void)
     if (HAL_FDCAN_Start(&DRONECAN_FDCAN) != HAL_OK)
     {
         port_init_failed(__LINE__);
+        return;
     }
+
+    /* A clean init still has to report the reset reason: there is no failing line. */
+    port_set_vendor_status(0U);
 }
 
 static DroneCanTxResult port_tx(const CanardCANFrame *frame)
@@ -132,13 +218,24 @@ static DroneCanTxResult port_tx(const CanardCANFrame *frame)
     header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
     header.MessageMarker = 0U;
 
-    if (HAL_FDCAN_AddMessageToTxFifoQ(&DRONECAN_FDCAN, &header, (uint8_t *) frame->data) != HAL_OK)
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&DRONECAN_FDCAN, &header, (uint8_t *)frame->data) != HAL_OK)
     {
         return (HAL_FDCAN_GetError(&DRONECAN_FDCAN) == HAL_FDCAN_ERROR_FIFO_FULL) ? DRONECAN_TX_BUSY
                                                                                   : DRONECAN_TX_ERROR;
     }
     return DRONECAN_TX_OK;
 }
+
+/* HAL_GetTick() is 32 bit, so it wraps every 49.7 days. Without the accumulator the
+ * periodic scheduler and every deadline in the core would see time jump backwards and
+ * stop working until the next wrap: NodeStatus would go silent for 49.7 days.
+ *
+ * Safe to call from an interrupt as well as from the main loop: the update runs at most
+ * once per millisecond behind a PRIMASK save/restore, and only the high half of
+ * s_tick_wrap_us ever changes (the low half stays 0), so a reader can never observe a
+ * torn timestamp whatever the interleaving. */
+static volatile uint32_t s_last_ms;
+static volatile uint64_t s_tick_wrap_us;
 
 static uint64_t port_micros(void)
 {
@@ -151,9 +248,27 @@ static uint64_t port_micros(void)
         val = SysTick->VAL;
     } while (ms != HAL_GetTick());
 
+    /* Signed difference: only a newer sample may update the state. Without it a caller
+     * that sampled ms just before a wrap and then got preempted would undo the update
+     * of whoever handled the wrap, and the next call would count it a second time. */
+    if ((int32_t)(ms - s_last_ms) > 0)
+    {
+        const uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        if ((int32_t)(ms - s_last_ms) > 0)
+        {
+            if (ms < s_last_ms)
+            {
+                s_tick_wrap_us += (1ULL << 32) * 1000ULL;
+            }
+            s_last_ms = ms;
+        }
+        __set_PRIMASK(primask);
+    }
+
     const uint32_t cycles_per_us = (SysTick->LOAD + 1U) / 1000U;
     const uint32_t us = (cycles_per_us != 0U) ? ((SysTick->LOAD - val) / cycles_per_us) : 0U;
-    return ((uint64_t) ms * 1000ULL) + us;
+    return s_tick_wrap_us + ((uint64_t)ms * 1000ULL) + us;
 }
 
 static void port_reset(void)
@@ -163,12 +278,74 @@ static void port_reset(void)
 
 static void port_get_unique_id(uint8_t out[16])
 {
-    const uint32_t uid[3] = { HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2() };
+    const uint32_t uid[3] = {HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()};
 
     memset(out, 0, 16U);
     memcpy(&out[0], &uid[0], 4U);
     memcpy(&out[4], &uid[1], 4U);
     memcpy(&out[8], &uid[2], 4U);
+}
+
+/* No HAL IWDG driver in this tree (the module is not enabled in the .ioc), so the key
+ * values are spelled out here. Register layout and keys per RM0444. */
+#define IWDG_KEY_WRITE_ACCESS_ENABLE 0x00005555U
+#define IWDG_KEY_RELOAD 0x0000AAAAU
+#define IWDG_KEY_ENABLE 0x0000CCCCU
+
+#define IWDG_PR_MASK 0x00000007U
+#define IWDG_RLR_MASK 0x00000FFFU
+
+/* The update flags (PVU/RVU) only move once the LSI domain runs, i.e. after the enable
+ * key, and then clear within a few LSI periods: 6 x 256 / 32 kHz = 48 ms at the highest
+ * divider, ~6 ms at the configured one. A cycle count instead of a tick count, so a dead
+ * LSI cannot hang us; ~50 ms at the 16 MHz HSI the core still runs on here. */
+#define IWDG_UPDATE_GUARD 200000U
+
+/* Order per RM0444, same as ST HAL_IWDG_Init() and Zephyr wdt_iwdg_stm32: the enable key
+ * comes FIRST. PR/RLR written before it are dropped (the update flags never assert, so
+ * the wait below cannot notice) and the counter would silently run on the reset values,
+ * divider 4 with reload 0xFFF, i.e. 512 ms instead of the requested period. */
+static void iwdg_start(uint32_t timeout_ms)
+{
+    const DroneCanIwdgTiming timing = dronecan_iwdg_timing(timeout_ms);
+
+    IWDG->KR = IWDG_KEY_ENABLE;
+    IWDG->KR = IWDG_KEY_WRITE_ACCESS_ENABLE;
+    IWDG->PR = timing.prescaler;
+    IWDG->RLR = timing.reload;
+
+    for (uint32_t guard = 0U; (guard < IWDG_UPDATE_GUARD) && (IWDG->SR != 0U); guard++)
+    {
+    }
+
+    /* Reload last, so the full period starts here and not at the enable key. */
+    IWDG->KR = IWDG_KEY_RELOAD;
+
+    /* The wait above proves nothing about the writes (it also exits immediately if they
+     * were dropped), so confirm the armed timing. A mismatch is a wrong period nobody
+     * would notice otherwise, hence health CRITICAL plus the line, like port_init(). */
+    if (((IWDG->PR & IWDG_PR_MASK) != (uint32_t)timing.prescaler) ||
+        ((IWDG->RLR & IWDG_RLR_MASK) != (uint32_t)timing.reload))
+    {
+        s_failed_line = (uint16_t)__LINE__;
+        dronecan_node_status_set_health(DRONECAN_HEALTH_CRITICAL);
+    }
+}
+
+/* Once started the IWDG can only be stopped by a power-on reset, so a warm reboot
+ * (dronecan_request_restart(), OTA) hands a running watchdog to the next image: the
+ * bootloader has to reload it too. */
+static void port_watchdog_init(uint32_t timeout_ms)
+{
+    __HAL_RCC_DBGMCU_CLK_ENABLE();
+    __HAL_DBGMCU_FREEZE_IWDG(); /* do not count while the core is halted in a debugger */
+
+    iwdg_start(timeout_ms);
+}
+
+static void port_watchdog_kick(void)
+{
+    IWDG->KR = IWDG_KEY_RELOAD;
 }
 
 /* Shared with TIM16 on STM32G0. */
@@ -179,8 +356,13 @@ void TIM16_FDCAN_IT0_IRQHandler(void)
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 {
-    (void) hfdcan;
-    (void) RxFifo0ITs;
+    (void)hfdcan;
+
+    /* The controller dropped frames because the FIFO was full: count before draining it. */
+    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_MESSAGE_LOST) != 0U)
+    {
+        dronecan_report_rx_lost();
+    }
 
     FDCAN_RxHeaderTypeDef header;
     uint8_t data[CANARD_CANFD_FRAME_MAX_DATA_LEN];
@@ -199,19 +381,19 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 
         memset(&frame, 0, sizeof(frame));
         frame.id = (header.Identifier & CANARD_CAN_EXT_ID_MASK) | CANARD_CAN_FRAME_EFF;
-        frame.data_len = (uint8_t) dlc_to_bytes(header.DataLength);
+        frame.data_len = (uint8_t)dlc_to_bytes(header.DataLength);
 #if CANARD_ENABLE_CANFD
         frame.canfd = (header.FDFormat == FDCAN_FD_CAN);
 #endif
         memcpy(frame.data, data, frame.data_len);
 
-        (void) dronecan_rx_push_from_isr(&frame);
+        (void)dronecan_rx_push_from_isr(&frame);
     }
 }
 
 void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hfdcan, uint32_t ErrorStatusITs)
 {
-    (void) hfdcan;
+    (void)hfdcan;
 
     if ((ErrorStatusITs & FDCAN_IT_BUS_OFF) != 0U)
     {
@@ -225,4 +407,6 @@ const DroneCanPort dronecan_port_stm32_fdcan = {
     .micros = port_micros,
     .reset = port_reset,
     .get_unique_id = port_get_unique_id,
+    .watchdog_init = port_watchdog_init,
+    .watchdog_kick = port_watchdog_kick,
 };

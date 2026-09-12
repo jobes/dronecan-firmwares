@@ -14,7 +14,8 @@ typedef struct
     uint32_t transfers_rx;
     uint32_t frames_tx;
     uint32_t frames_rx;
-    uint32_t rx_overflow;
+    uint32_t rx_overflow; /* software RX ring full */
+    uint32_t rx_lost;     /* dropped by the CAN controller, RX FIFO full */
     uint32_t tx_busy;
     uint32_t tx_error;
     uint32_t bus_off_count;
@@ -39,6 +40,15 @@ bool dronecan_rx_push_from_isr(const CanardCANFrame *frame);
 
 uint64_t dronecan_micros(void);
 CanardInstance *dronecan_instance(void);
+
+/* Hardware watchdog. Takes the port explicitly because it has to run before
+ * dronecan_init(): the clock and peripheral init can fail into an infinite loop, which
+ * only a running watchdog escapes. No-ops when the port is NULL or has no hook. */
+void dronecan_watchdog_start(const DroneCanPort *port, uint32_t timeout_ms);
+
+/* Reloads the watchdog of the port passed to dronecan_init(). Never call it from an
+ * interrupt: a stalled main loop must not stay alive. */
+void dronecan_watchdog_kick(void);
 const DroneCanPort *dronecan_port(void);
 
 /* Runtime CAN FD switch. Takes effect on the next transfer, no re-init needed. */
@@ -57,6 +67,9 @@ bool dronecan_restart_pending(void);
 
 /* ISR safe. Counts one bus off event. */
 void dronecan_report_bus_off(void);
+
+/* ISR safe. Counts a frame the CAN controller had to drop because its RX FIFO was full. */
+void dronecan_report_rx_lost(void);
 
 void dronecan_get_stats(DroneCanStats *out);
 CanardPoolAllocatorStatistics dronecan_get_pool_stats(void);

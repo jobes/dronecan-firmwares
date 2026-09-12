@@ -17,6 +17,13 @@
 #define DRONECAN_MEM_POOL_SIZE 4096
 #define DRONECAN_RX_RING_FRAMES 32
 
+/* Watchdog reload period. Must cover the longest legitimate stall of the main loop
+ * (flash erase/program, blocking sensor transfers) with margin to spare: a 64 KB bank
+ * erase is ~1.7 s, which 2 s would only cover until the LSI spread is taken into account.
+ * 4000 ms is 4000 ticks at divider 32, an exact step of the IWDG divider chain, and far
+ * below the 32768 ms the 12 bit reload can reach. */
+#define DRONECAN_WATCHDOG_TIMEOUT_MS 4000
+
 /* Microseconds. */
 #define DRONECAN_TX_DEADLINE_US 100000
 #define DRONECAN_CLEANUP_INTERVAL_US 100000

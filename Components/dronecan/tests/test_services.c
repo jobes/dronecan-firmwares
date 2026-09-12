@@ -28,8 +28,8 @@ static bool s_first_frame_canfd;
 static bool peer_accept(const CanardInstance *ins, uint64_t *out_signature, uint16_t data_type_id,
                         CanardTransferType transfer_type, uint8_t source_node_id)
 {
-    (void) ins;
-    (void) source_node_id;
+    (void)ins;
+    (void)source_node_id;
 
     if (transfer_type != CanardTransferTypeResponse)
     {
@@ -98,13 +98,13 @@ static void peer_send_request(uint64_t signature, uint16_t data_type_id, const v
     transfer.data_type_id = data_type_id;
     transfer.inout_transfer_id = &tid;
     transfer.priority = CANARD_TRANSFER_PRIORITY_MEDIUM;
-    transfer.payload = (const uint8_t *) payload;
+    transfer.payload = (const uint8_t *)payload;
     transfer.payload_len = payload_len;
     transfer.canfd = canfd;
     transfer.tao = !canfd;
     transfer.deadline_usec = fake_port_time_us() + 1000000ULL;
 
-    (void) canardRequestOrRespondObj(&s_peer, DRONECAN_NODE_ID, &transfer);
+    (void)canardRequestOrRespondObj(&s_peer, DRONECAN_NODE_ID, &transfer);
 
     /* Put the request frames on the bus and into our node in one go. */
     const CanardCANFrame *frame;
@@ -130,7 +130,7 @@ static void pump_to_peer(uint32_t rounds)
         {
             s_first_frame_canfd = bus->frames[0].canfd;
         }
-        s_frames_sent = (uint16_t) (s_frames_sent + bus->count);
+        s_frames_sent = (uint16_t)(s_frames_sent + bus->count);
         fake_port_drain_to(&s_peer);
     }
 }
@@ -174,7 +174,7 @@ static void test_get_node_info_classic(void)
 
     const uint8_t expected_flags = UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT;
     TEST_ASSERT_EQUAL_UINT8(expected_flags,
-                            (uint8_t) (s_node_info.software_version.optional_field_flags & expected_flags));
+                            (uint8_t)(s_node_info.software_version.optional_field_flags & expected_flags));
 }
 
 static void test_get_node_info_canfd_uses_fewer_frames(void)
@@ -229,6 +229,34 @@ static void test_get_transport_stats(void)
     TEST_ASSERT_TRUE(s_stats.transfers_rx > 0U);
 }
 
+/* Frames the CAN controller had to drop must show up in both error counters. */
+static void test_get_transport_stats_counts_frames_lost_by_controller(void)
+{
+    fake_port_reset();
+    dronecan_init(&fake_port);
+    peer_init();
+
+    dronecan_spin_once();
+    peer_send_request(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_SIGNATURE,
+                      UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, NULL, 0U, false);
+    pump_to_peer(4U);
+
+    TEST_ASSERT_TRUE(s_got_stats);
+    const uint64_t iface_errors = s_stats.can_iface_stats.data[0].errors;
+    const uint64_t transfer_errors = s_stats.transfer_errors;
+
+    dronecan_report_rx_lost();
+    dronecan_report_rx_lost();
+    dronecan_report_bus_off();
+
+    peer_send_request(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_SIGNATURE,
+                      UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, NULL, 0U, false);
+    pump_to_peer(4U);
+
+    TEST_ASSERT_EQUAL_UINT64(iface_errors + 2U, s_stats.can_iface_stats.data[0].errors);
+    TEST_ASSERT_EQUAL_UINT64(transfer_errors + 3U, s_stats.transfer_errors);
+}
+
 static void send_restart_request(uint64_t magic_number)
 {
     uint8_t payload[UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_MAX_SIZE];
@@ -238,7 +266,7 @@ static void send_restart_request(uint64_t magic_number)
 
     const uint32_t len = uavcan_protocol_RestartNodeRequest_encode(&request, payload, true);
     peer_send_request(UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_SIGNATURE,
-                      UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_ID, payload, (uint16_t) len, false);
+                      UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_ID, payload, (uint16_t)len, false);
 }
 
 static void test_restart_node(void)
@@ -292,6 +320,7 @@ int main(void)
     RUN_TEST(test_get_node_info_canfd_uses_fewer_frames);
     RUN_TEST(test_classic_request_answered_with_classic_response);
     RUN_TEST(test_get_transport_stats);
+    RUN_TEST(test_get_transport_stats_counts_frames_lost_by_controller);
     RUN_TEST(test_restart_node);
     RUN_TEST(test_restart_node_rejects_bad_magic);
     return UNITY_END();

@@ -25,4 +25,11 @@ typedef struct
     void (*reset)(void);
     /* Optional (NULL allowed). 16 byte hardware unique id. */
     void (*get_unique_id)(uint8_t out[16]);
+    /* Optional (NULL allowed). Starts the hardware watchdog. Called once, BEFORE init()
+     * and before the main loop, so a failed clock or peripheral init becomes a reset
+     * instead of a dead node. Reset cause reporting lives in init(), not here. */
+    void (*watchdog_init)(uint32_t timeout_ms);
+    /* Optional (NULL allowed). Reloads the watchdog. Called once per main loop pass,
+     * never from an interrupt, so a stalled main loop is not kept alive. */
+    void (*watchdog_kick)(void);
 } DroneCanPort;

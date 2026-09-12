@@ -16,7 +16,12 @@ typedef struct
 } FakeBus;
 
 extern const DroneCanPort fake_port;
+/* The same fake without the optional watchdog hooks, i.e. a port that cannot be armed. */
+extern const DroneCanPort fake_port_without_watchdog;
 extern uint32_t fake_reset_count;
+extern uint32_t fake_watchdog_start_count;
+extern uint32_t fake_watchdog_timeout_ms;
+extern uint32_t fake_watchdog_kick_count;
 
 void fake_port_reset(void);
 
