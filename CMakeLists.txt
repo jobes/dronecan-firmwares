@@ -40,6 +40,9 @@ add_subdirectory(cmake/stm32cubemx)
 # Add third-party libraries (libcanard)
 add_subdirectory(Thirdparty)
 
+# Add the DroneCAN node component
+add_subdirectory(Components/dronecan)
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -67,6 +70,7 @@ list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
     canard
+    dronecan
 
     # Add user defined libraries
 )

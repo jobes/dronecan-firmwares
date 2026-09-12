@@ -1,3 +1,9 @@
 [submodule "Thirdparty/libcanard"]
 	path = Thirdparty/libcanard
 	url = https://github.com/dronecan/libcanard
+[submodule "Thirdparty/DSDL"]
+	path = Thirdparty/DSDL
+	url = https://github.com/dronecan/DSDL
+[submodule "Thirdparty/dronecan_dsdlc"]
+	path = Thirdparty/dronecan_dsdlc
+	url = https://github.com/dronecan/dronecan_dsdlc

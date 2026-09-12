@@ -1,0 +1,299 @@
+#include "dronecan.h"
+
+#include <string.h>
+
+#include "dronecan_handlers.h"
+#include "msgs/msg_node_status.h"
+
+static CanardInstance s_canard;
+static const DroneCanPort *s_port;
+
+static uint8_t s_pool[DRONECAN_MEM_POOL_SIZE];
+
+/* Single producer (ISR) single consumer (main loop) ring buffer. */
+static CanardCANFrame s_rx_ring[DRONECAN_RX_RING_FRAMES];
+static volatile uint16_t s_rx_head;
+static volatile uint16_t s_rx_tail;
+
+/* One in-order core, no LDREX/STREX: a compiler barrier is enough to keep the
+ * payload copy ordered against the index publish. */
+#define DRONECAN_BARRIER() __asm volatile("" ::: "memory")
+
+static DroneCanStats s_stats;
+static uint64_t s_last_cleanup_us;
+static uint64_t s_restart_at_us;
+static bool s_canfd = DRONECAN_CANFD_DEFAULT;
+
+typedef struct
+{
+    uint32_t period_us;
+    uint64_t next_us;
+    void (*run)(void);
+} DroneCanPeriodicTask;
+
+static DroneCanPeriodicTask s_tasks[] = {
+    {DRONECAN_STATUS_PERIOD_US, 0, dronecan_node_status_publish},
+};
+
+static bool rx_pop(CanardCANFrame *out)
+{
+    if (s_rx_head == s_rx_tail)
+    {
+        return false;
+    }
+    *out = s_rx_ring[s_rx_tail];
+    DRONECAN_BARRIER();
+    s_rx_tail = (uint16_t)((s_rx_tail + 1U) & (DRONECAN_RX_RING_FRAMES - 1U));
+    return true;
+}
+
+static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, uint16_t data_type_id,
+                          CanardTransferType transfer_type, uint8_t source_node_id)
+{
+    (void)ins;
+    (void)source_node_id;
+
+    const DroneCanHandlerEntry *entry = dronecan_handler_lookup(transfer_type, data_type_id);
+    if (entry == NULL)
+    {
+        return false;
+    }
+    *out_signature = entry->signature;
+    return true;
+}
+
+static void on_reception(CanardInstance *ins, CanardRxTransfer *transfer)
+{
+    const DroneCanHandlerEntry *entry =
+        dronecan_handler_lookup(transfer->transfer_type, transfer->data_type_id);
+    if (entry != NULL && entry->handler != NULL)
+    {
+        s_stats.transfers_rx++;
+        entry->handler(ins, transfer);
+    }
+    canardReleaseRxTransferPayload(ins, transfer);
+}
+
+void dronecan_init(const DroneCanPort *port)
+{
+    s_port = port;
+
+    memset(&s_stats, 0, sizeof(s_stats));
+    s_rx_head = 0;
+    s_rx_tail = 0;
+    s_last_cleanup_us = 0;
+    s_restart_at_us = 0;
+    s_canfd = DRONECAN_CANFD_DEFAULT;
+
+    for (uint32_t i = 0; i < (sizeof(s_tasks) / sizeof(s_tasks[0])); i++)
+    {
+        s_tasks[i].next_us = 0;
+    }
+
+    canardInit(&s_canard, s_pool, sizeof(s_pool), on_reception, should_accept, NULL);
+    canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
+
+    if (s_port != NULL && s_port->init != NULL)
+    {
+        s_port->init();
+    }
+}
+
+void dronecan_spin_once(void)
+{
+    if ((s_port == NULL) || (s_port->tx == NULL))
+    {
+        return;
+    }
+
+    const uint64_t now = dronecan_micros();
+
+    CanardCANFrame frame;
+    for (uint8_t i = 0; (i < DRONECAN_RX_BURST) && rx_pop(&frame); i++)
+    {
+        s_stats.frames_rx++;
+        canardHandleRxFrame(&s_canard, &frame, now);
+    }
+
+    for (uint32_t i = 0; i < (sizeof(s_tasks) / sizeof(s_tasks[0])); i++)
+    {
+        if (now >= s_tasks[i].next_us)
+        {
+            s_tasks[i].next_us = now + s_tasks[i].period_us;
+            s_tasks[i].run();
+        }
+    }
+
+    for (uint8_t i = 0; i < DRONECAN_TX_BURST; i++)
+    {
+        const CanardCANFrame *queued = canardPeekTxQueue(&s_canard);
+        if (queued == NULL)
+        {
+            break;
+        }
+
+        const DroneCanTxResult result = s_port->tx(queued);
+        if (result == DRONECAN_TX_OK)
+        {
+            canardPopTxQueue(&s_canard);
+            s_stats.frames_tx++;
+        }
+        else if (result == DRONECAN_TX_BUSY)
+        {
+            /* libcanard drops frames whose deadline expired, see canardCleanupStaleTransfers(). */
+            s_stats.tx_busy++;
+            break;
+        }
+        else
+        {
+            s_stats.tx_error++;
+            break;
+        }
+    }
+
+    if ((now - s_last_cleanup_us) >= DRONECAN_CLEANUP_INTERVAL_US)
+    {
+        s_last_cleanup_us = now;
+        canardCleanupStaleTransfers(&s_canard, now);
+    }
+
+    if ((s_restart_at_us != 0) && (now >= s_restart_at_us))
+    {
+        s_restart_at_us = 0;
+        if (s_port->reset != NULL)
+        {
+            s_port->reset();
+        }
+    }
+}
+
+bool dronecan_rx_push_from_isr(const CanardCANFrame *frame)
+{
+    const uint16_t next = (uint16_t)((s_rx_head + 1U) & (DRONECAN_RX_RING_FRAMES - 1U));
+    if (next == s_rx_tail)
+    {
+        s_stats.rx_overflow++;
+        return false;
+    }
+
+    s_rx_ring[s_rx_head] = *frame;
+    DRONECAN_BARRIER();
+    s_rx_head = next;
+    return true;
+}
+
+uint64_t dronecan_micros(void)
+{
+    return (s_port != NULL && s_port->micros != NULL) ? s_port->micros() : 0U;
+}
+
+CanardInstance *dronecan_instance(void)
+{
+    return &s_canard;
+}
+
+const DroneCanPort *dronecan_port(void)
+{
+    return s_port;
+}
+
+void dronecan_set_canfd(bool enabled)
+{
+    s_canfd = enabled;
+}
+
+bool dronecan_canfd_enabled(void)
+{
+    return s_canfd;
+}
+
+int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t priority,
+                           uint8_t *inout_transfer_id, const void *payload, uint16_t payload_len)
+{
+    CanardTxTransfer transfer;
+    canardInitTxTransfer(&transfer);
+    transfer.transfer_type = CanardTransferTypeBroadcast;
+    transfer.data_type_signature = signature;
+    transfer.data_type_id = data_type_id;
+    transfer.inout_transfer_id = inout_transfer_id;
+    transfer.priority = priority;
+    transfer.payload = (const uint8_t *)payload;
+    transfer.payload_len = payload_len;
+#if CANARD_ENABLE_CANFD
+    transfer.canfd = s_canfd;
+#endif
+#if CANARD_ENABLE_DEADLINE
+    transfer.deadline_usec = dronecan_micros() + DRONECAN_TX_DEADLINE_US;
+#endif
+#if CANARD_ENABLE_TAO_OPTION
+    transfer.tao = !s_canfd;
+#endif
+
+    const int16_t result = canardBroadcastObj(&s_canard, &transfer);
+    if (result > 0)
+    {
+        s_stats.transfers_tx++;
+    }
+    return result;
+}
+
+int16_t dronecan_respond(CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,
+                         const void *payload, uint16_t payload_len)
+{
+    CanardTxTransfer transfer;
+    canardInitTxTransfer(&transfer);
+    transfer.transfer_type = CanardTransferTypeResponse;
+    transfer.data_type_signature = signature;
+    transfer.data_type_id = data_type_id;
+    transfer.inout_transfer_id = &request->transfer_id;
+    transfer.priority = request->priority;
+    transfer.payload = (const uint8_t *)payload;
+    transfer.payload_len = payload_len;
+#if CANARD_ENABLE_CANFD
+    transfer.canfd = request->canfd;
+#endif
+#if CANARD_ENABLE_DEADLINE
+    transfer.deadline_usec = dronecan_micros() + DRONECAN_TX_DEADLINE_US;
+#endif
+#if CANARD_ENABLE_TAO_OPTION
+    transfer.tao = request->tao;
+#endif
+
+    const int16_t result = canardRequestOrRespondObj(&s_canard, request->source_node_id, &transfer);
+    if (result > 0)
+    {
+        s_stats.transfers_tx++;
+    }
+    return result;
+}
+
+void dronecan_request_restart(void)
+{
+    if (s_restart_at_us == 0)
+    {
+        s_restart_at_us = dronecan_micros() + DRONECAN_RESTART_DELAY_US;
+    }
+}
+
+bool dronecan_restart_pending(void)
+{
+    return s_restart_at_us != 0;
+}
+
+void dronecan_report_bus_off(void)
+{
+    s_stats.bus_off_count++;
+}
+
+void dronecan_get_stats(DroneCanStats *out)
+{
+    if (out != NULL)
+    {
+        *out = s_stats;
+    }
+}
+
+CanardPoolAllocatorStatistics dronecan_get_pool_stats(void)
+{
+    return canardGetPoolAllocatorStatistics(&s_canard);
+}
