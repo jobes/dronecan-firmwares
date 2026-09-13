@@ -19,7 +19,9 @@ add_library(canard STATIC ${DRONECAN_LIBCANARD_DIR}/canard.c)
 target_include_directories(canard SYSTEM PUBLIC ${DRONECAN_LIBCANARD_DIR})
 
 # CAN FD is a firmware capability, not a stack constant: a classic only controller (e.g. the
-# ESP32 TWAI peripheral) needs the whole build at OFF. PUBLIC keeps every user in sync.
+# ESP32 TWAI peripheral) needs the whole build at OFF. Keeping it ON lets a firmware boot
+# classic (DRONECAN_CANFD_DEFAULT 0) and switch to FD at runtime, see dronecan_set_canfd().
+# PUBLIC keeps every user in sync.
 #   CANARD_ENABLE_CANFD      -> 64 byte frames, single-frame payloads up to 63 B
 #   CANARD_ENABLE_DEADLINE=1 -> canardCleanupStaleTransfers() also drops expired TX items,
 #                               so a bus without an ACKer cannot stall the TX queue forever

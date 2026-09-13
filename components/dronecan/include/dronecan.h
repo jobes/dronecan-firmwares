@@ -81,7 +81,9 @@ void dronecan_watchdog_start(const DroneCanPort *port, uint32_t timeout_ms);
 void dronecan_watchdog_kick(void);
 const DroneCanPort *dronecan_port(void);
 
-/* Runtime CAN FD switch. Takes effect on the next transfer, no re-init needed. */
+/* Runtime CAN FD switch: a per frame flag, so it takes effect on the next transfer with no
+ * re-init. Starts at DRONECAN_CANFD_DEFAULT and dronecan_init() restores that value.
+ * No-op when the build has CANARD_ENABLE_CANFD=0, where the node is classic only. */
 void dronecan_set_canfd(bool enabled);
 bool dronecan_canfd_enabled(void);
 

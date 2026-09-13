@@ -187,6 +187,12 @@ static void test_canfd_switch_takes_effect_without_reinit(void)
     fake_port_advance(DRONECAN_STATUS_PERIOD_US);
     dronecan_spin_once();
     TEST_ASSERT_FALSE(fake_port_bus()->frames[2].canfd);
+
+    /* The switch is runtime state only: a re-init goes back to DRONECAN_CANFD_DEFAULT. */
+    dronecan_set_canfd(true);
+    TEST_ASSERT_TRUE(dronecan_canfd_enabled());
+    dronecan_init(&fake_port);
+    TEST_ASSERT_FALSE(dronecan_canfd_enabled());
 }
 
 /* The port reports an init failure through health and vendor_specific_status_code, so

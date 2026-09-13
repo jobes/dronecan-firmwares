@@ -8,6 +8,13 @@ add_library(dronecan_core STATIC ${DRONECAN_CORE_SOURCES})
 target_include_directories(dronecan_core PUBLIC ${DRONECAN_DIR}/include)
 target_link_libraries(dronecan_core PUBLIC canard dronecan_msgs)
 
+# dronecan_set_canfd() is the runtime CAN FD switch: a node has to be able to flip it while
+# it runs (debugger, service handler added later), even when no application code calls it
+# yet. Nothing references it then, and --gc-sections would drop the section. -u makes the
+# symbol a link root; the function is always defined, only its body is compiled out on a
+# classic only build.
+target_link_options(dronecan_core INTERFACE "LINKER:--undefined=dronecan_set_canfd")
+
 # Per firmware configuration, injected as an absolute path so include order cannot shadow
 # it. PUBLIC so the port and the application are compiled with the same values.
 if(DRONECAN_CONFIG_HEADER)

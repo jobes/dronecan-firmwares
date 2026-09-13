@@ -320,7 +320,14 @@ const DroneCanPort *dronecan_port(void)
 
 void dronecan_set_canfd(bool enabled)
 {
+    /* A build without FD capability sends classic frames whatever the flag says. Accepting
+     * it would desync the TAO bit the encoders derive from dronecan_canfd_enabled() from
+     * the frames really on the bus, so the switch is compiled out instead. */
+#if CANARD_ENABLE_CANFD
     s_canfd = enabled;
+#else
+    (void)enabled;
+#endif
 }
 
 bool dronecan_canfd_enabled(void)

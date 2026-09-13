@@ -22,10 +22,10 @@ firmware/dronecan_stm32_ias/
     └── Src/             app.c, msg_*.c
 ```
 
-| Firmware             | Publishes                                     | DSDL id | Bus     |
-| -------------------- | --------------------------------------------- | ------- | ------- |
-| `dronecan_stm32_ias` | `uavcan.equipment.air_data.IndicatedAirspeed` | 1021    | CAN FD  |
-| `dronecan_stm32_alt` | `uavcan.equipment.air_data.StaticPressure`    | 1028    | classic |
+| Firmware             | Publishes                                     | DSDL id | Bus               |
+| -------------------- | --------------------------------------------- | ------- | ----------------- |
+| `dronecan_stm32_ias` | `uavcan.equipment.air_data.IndicatedAirspeed` | 1021    | classic, FD ready |
+| `dronecan_stm32_alt` | `uavcan.equipment.air_data.StaticPressure`    | 1028    | classic           |
 
 Both publish at 20 Hz via `dronecan_add_task()`; the sensor read itself is the stub in
 `App/Src/msg_*.c`. Transport, watchdog, CAN FD policy and node identity come from the shared
@@ -77,6 +77,12 @@ message, so only the referenced ones get linked.
 
 ## Notes
 
+- **CAN FD is a runtime switch, not a build variant.** `CANARD_ENABLE_CANFD=1` (the default
+  of `DRONECAN_CANFD`) compiles FD in, `DRONECAN_CANFD_DEFAULT` in `App/Inc/fw_config.h`
+  picks the boot state and `dronecan_set_canfd(true)` flips it at runtime: the flag is per
+  frame, so no re-init is needed and TAO follows automatically. The board's controller is
+  initialized in FD mode without bit rate switching, so both frame formats can leave at any
+  time. A build with `-DDRONECAN_CANFD=OFF` is classic only and ignores the call.
 - `board/stm32g0b1/CMakeLists.txt` is hand maintained: CubeMX regeneration writes a project
   `CMakeLists.txt` into the board directory and would overwrite it. The CubeMX generated
   `cmake/stm32cubemx/CMakeLists.txt` is used as it is (added as a subdirectory, so its relative

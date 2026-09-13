@@ -12,9 +12,10 @@
 #define DRONECAN_NODE_NAME "com.example.dronecan_ias"
 #endif
 
-/* Transmits CAN FD by default: needs an FD capable transceiver and an FD only bus, a
- * classic only listener would flag our FD frames as errors. Build with
- * -DDRONECAN_CANFD=OFF plus -DDRONECAN_CANFD_DEFAULT=0 for a classic variant. */
+/* Boots on classic CAN: the bus is classic until something asks otherwise. The FD
+ * capability stays compiled in (CANARD_ENABLE_CANFD=1, the build default), so
+ * dronecan_set_canfd(true) switches the next transfer to FD frames - a per frame flag,
+ * no re-init. Building with -DDRONECAN_CANFD=OFF removes the switch for good. */
 #ifndef DRONECAN_CANFD_DEFAULT
-#define DRONECAN_CANFD_DEFAULT 1
+#define DRONECAN_CANFD_DEFAULT 0
 #endif
