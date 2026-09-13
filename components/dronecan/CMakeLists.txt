@@ -1,0 +1,40 @@
+# Shared DroneCAN node component. Not a standalone project: the host firmware adds this
+# directory and provides the `canard` and `dronecan_msgs` targets, plus `stm32cubemx` when
+# it wants the STM32 port.
+set(DRONECAN_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+include(${DRONECAN_DIR}/dronecan_sources.cmake)
+
+add_library(dronecan_core STATIC ${DRONECAN_CORE_SOURCES})
+target_include_directories(dronecan_core PUBLIC ${DRONECAN_DIR}/include)
+target_link_libraries(dronecan_core PUBLIC canard dronecan_msgs)
+
+# Per firmware configuration, injected as an absolute path so include order cannot shadow
+# it. PUBLIC so the port and the application are compiled with the same values.
+if(DRONECAN_CONFIG_HEADER)
+    target_compile_definitions(dronecan_core PUBLIC
+        "DRONECAN_CONFIG_HEADER=\"${DRONECAN_CONFIG_HEADER}\"")
+endif()
+
+# MCU port, one target per platform so adding a board does not touch the core. Built only
+# when the host provides the HAL target, so a non STM32 host just gets the core.
+if(TARGET stm32cubemx)
+    add_library(dronecan_port_stm32 STATIC port/dronecan_port_stm32_fdcan.c)
+    target_include_directories(dronecan_port_stm32 PUBLIC port)
+    target_link_libraries(dronecan_port_stm32 PUBLIC dronecan_core stm32cubemx)
+endif()
+
+# Reported in GetNodeInfo. Resolved against the top level project so a shared component
+# still reports the firmware revision; overridable for CI builds without git.
+if(NOT DEFINED DRONECAN_VCS_COMMIT)
+    execute_process(COMMAND git rev-parse --short=7 HEAD
+                    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                    OUTPUT_VARIABLE DRONECAN_VCS_STRING
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+    if(DRONECAN_VCS_STRING MATCHES "^[0-9a-fA-F]+$")
+        math(EXPR DRONECAN_VCS_COMMIT "0x${DRONECAN_VCS_STRING}" OUTPUT_FORMAT DECIMAL)
+    else()
+        set(DRONECAN_VCS_COMMIT 0)
+    endif()
+endif()
+target_compile_definitions(dronecan_core PUBLIC "DRONECAN_VCS_COMMIT=${DRONECAN_VCS_COMMIT}u")

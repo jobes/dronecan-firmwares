@@ -1,0 +1,94 @@
+#pragma once
+
+/* Per firmware configuration. DRONECAN_CONFIG_HEADER is set by the build and included
+ * first, so a firmware overrides any of the defaults below without touching this file. */
+#ifdef DRONECAN_CONFIG_HEADER
+#include DRONECAN_CONFIG_HEADER
+#endif
+
+/* Node identity. 0 = unset: the node starts anonymous and stays silent until the DNA
+ * server hands it an ID, see dronecan_set_node_id(). */
+#ifndef DRONECAN_NODE_ID
+#define DRONECAN_NODE_ID 42
+#endif
+
+#ifndef DRONECAN_NODE_NAME
+#define DRONECAN_NODE_NAME "com.example.dronecan_node"
+#endif
+
+#ifndef DRONECAN_SW_VERSION_MAJOR
+#define DRONECAN_SW_VERSION_MAJOR 0
+#endif
+#ifndef DRONECAN_SW_VERSION_MINOR
+#define DRONECAN_SW_VERSION_MINOR 1
+#endif
+#ifndef DRONECAN_HW_VERSION_MAJOR
+#define DRONECAN_HW_VERSION_MAJOR 1
+#endif
+#ifndef DRONECAN_HW_VERSION_MINOR
+#define DRONECAN_HW_VERSION_MINOR 0
+#endif
+
+/* 4096 B / 128 B per block (CAN FD) = 32 blocks. A classic GetNodeInfo response
+ * is ~10 frames, and every queued frame occupies one block. */
+#ifndef DRONECAN_MEM_POOL_SIZE
+#define DRONECAN_MEM_POOL_SIZE 4096
+#endif
+#ifndef DRONECAN_RX_RING_FRAMES
+#define DRONECAN_RX_RING_FRAMES 32
+#endif
+
+/* Watchdog reload period. Must cover the longest legitimate stall of the main loop
+ * (flash erase/program, blocking sensor transfers) with margin to spare: a 64 KB bank
+ * erase is ~1.7 s, which 2 s would only cover until the LSI spread is taken into account.
+ * 4000 ms is 4000 ticks at divider 32, an exact step of the IWDG divider chain, and far
+ * below the 32768 ms the 12 bit reload can reach. */
+#ifndef DRONECAN_WATCHDOG_TIMEOUT_MS
+#define DRONECAN_WATCHDOG_TIMEOUT_MS 4000
+#endif
+
+/* Microseconds. Spec 4.1 (Timing) recommends aborting a transfer that cannot complete
+ * within one second, so the deadline follows the standard. */
+#ifndef DRONECAN_TX_DEADLINE_US
+#define DRONECAN_TX_DEADLINE_US 1000000
+#endif
+#ifndef DRONECAN_CLEANUP_INTERVAL_US
+#define DRONECAN_CLEANUP_INTERVAL_US 100000
+#endif
+#ifndef DRONECAN_STATUS_PERIOD_US
+#define DRONECAN_STATUS_PERIOD_US 1000000
+#endif
+#ifndef DRONECAN_RESTART_DELAY_US
+#define DRONECAN_RESTART_DELAY_US 100000
+#endif
+
+/* Work limits per dronecan_spin_once() call. */
+#ifndef DRONECAN_RX_BURST
+#define DRONECAN_RX_BURST 16
+#endif
+#ifndef DRONECAN_TX_BURST
+#define DRONECAN_TX_BURST 8
+#endif
+
+/* Periodic tasks a firmware may add with dronecan_add_task(). Slot 0 is the built in
+ * NodeStatus publish, so this is the number of extra tasks. 16 B of RAM per slot. */
+#ifndef DRONECAN_MAX_APP_TASKS
+#define DRONECAN_MAX_APP_TASKS 4
+#endif
+
+/* Runtime switch, see dronecan_set_canfd(). It cannot turn on what the build has
+ * compiled out: CANARD_ENABLE_CANFD is a per firmware capability. */
+#ifndef DRONECAN_CANFD_DEFAULT
+#define DRONECAN_CANFD_DEFAULT 0
+#endif
+#if defined(CANARD_ENABLE_CANFD) && !CANARD_ENABLE_CANFD && DRONECAN_CANFD_DEFAULT
+#error "DRONECAN_CANFD_DEFAULT is 1 but this build has CANARD_ENABLE_CANFD=0"
+#endif
+
+#if DRONECAN_NODE_ID < 0 || DRONECAN_NODE_ID > 127
+#error "DRONECAN_NODE_ID must be 0 (unset, DNA) or in range 1..127"
+#endif
+
+#if DRONECAN_RX_RING_FRAMES < 2 || (DRONECAN_RX_RING_FRAMES & (DRONECAN_RX_RING_FRAMES - 1)) != 0
+#error "DRONECAN_RX_RING_FRAMES must be a power of two >= 2"
+#endif

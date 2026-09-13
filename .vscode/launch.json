@@ -7,7 +7,7 @@
       "request": "launch",
       "servertype": "openocd",
       "executable": "${command:cmake.launchTargetPath}",
-      "configFiles": ["${workspaceFolder}/openocd.cfg"],
+      "configFiles": ["${workspaceFolder}/board/stm32g0b1/openocd.cfg"],
       "device": "STM32G0B1CC",
       "runToEntryPoint": "main"
     }

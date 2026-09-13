@@ -1,0 +1,5 @@
+{
+  // One folder, several firmwares: CMake Tools needs to know which one to configure.
+  // Point this at the other firmware directory (or use the CMake project selector) to switch.
+  "cmake.sourceDirectory": "${workspaceFolder}/firmware/dronecan_stm32_ias"
+}
