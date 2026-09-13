@@ -46,3 +46,19 @@ foreach(test_name dispatch heartbeat services flash_layout iwdg)
     target_link_libraries(test_${test_name} PRIVATE dronecan_test)
     add_test(NAME ${test_name} COMMAND test_${test_name})
 endforeach()
+
+# The anonymous start (node ID 0, waiting for the DNA allocator) is a compile time firmware
+# configuration, so this test builds the core itself instead of linking dronecan_test.
+add_executable(test_node_id
+    test_node_id.c
+    ${DRONECAN_CORE_SOURCES}
+    fake_port.c
+    unity/unity.c)
+target_compile_definitions(test_node_id PRIVATE DRONECAN_NODE_ID=0)
+target_include_directories(test_node_id PRIVATE
+    ${DRONECAN_DIR}/include
+    ${DRONECAN_DIR}/port
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/unity)
+target_link_libraries(test_node_id PRIVATE canard_host dronecan_msgs_host)
+add_test(NAME node_id COMMAND test_node_id)

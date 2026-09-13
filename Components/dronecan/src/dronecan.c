@@ -47,11 +47,40 @@ static bool rx_pop(CanardCANFrame *out)
     return true;
 }
 
+bool dronecan_node_id_is_set(void)
+{
+    return canardGetLocalNodeID(&s_canard) != CANARD_BROADCAST_NODE_ID;
+}
+
+bool dronecan_set_node_id(uint8_t node_id)
+{
+    if ((node_id < CANARD_MIN_NODE_ID) || (node_id > CANARD_MAX_NODE_ID))
+    {
+        return false;
+    }
+    if (dronecan_node_id_is_set())
+    {
+        return false;
+    }
+    canardSetLocalNodeID(&s_canard, node_id);
+    /* The periodic schedule was not advanced while anonymous, so the first heartbeat
+     * leaves on the next spin instead of up to one period later. */
+    return true;
+}
+
 static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, uint16_t data_type_id,
                           CanardTransferType transfer_type, uint8_t source_node_id)
 {
-    (void)ins;
     (void)source_node_id;
+
+    /* An anonymous node owns no address: unicast traffic never reaches it (libcanard drops
+     * it as WRONG_ADDRESS) and every broadcast is refused here, so no handler runs and no
+     * response is built. When the allocator is implemented, its Allocate transfer has to be
+     * accepted above this check - it is the one transfer an anonymous node must receive. */
+    if (canardGetLocalNodeID(ins) == CANARD_BROADCAST_NODE_ID)
+    {
+        return false;
+    }
 
     const DroneCanHandlerEntry *entry = dronecan_handler_lookup(transfer_type, data_type_id);
     if (entry == NULL)
@@ -110,7 +139,12 @@ void dronecan_init(const DroneCanPort *port)
     }
 
     canardInit(&s_canard, s_pool, sizeof(s_pool), on_reception, should_accept, NULL);
-    canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
+    /* 0 leaves the node anonymous, as libcanard initializes it: 0 cannot be assigned, so
+     * that ID has to come from the allocator via dronecan_set_node_id(). */
+    if (DRONECAN_NODE_ID != CANARD_BROADCAST_NODE_ID)
+    {
+        canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
+    }
 
     if (s_port != NULL && s_port->init != NULL)
     {
@@ -137,12 +171,18 @@ void dronecan_spin_once(void)
         }
     }
 
-    for (uint32_t i = 0; i < (sizeof(s_tasks) / sizeof(s_tasks[0])); i++)
+    /* No periodic message is published before the node owns an address, and the schedule is
+     * only advanced once it does, so the first heartbeat is not delayed by the time spent
+     * anonymous. */
+    if (dronecan_node_id_is_set())
     {
-        if (now >= s_tasks[i].next_us)
+        for (uint32_t i = 0; i < (sizeof(s_tasks) / sizeof(s_tasks[0])); i++)
         {
-            s_tasks[i].next_us = now + s_tasks[i].period_us;
-            s_tasks[i].run();
+            if (now >= s_tasks[i].next_us)
+            {
+                s_tasks[i].next_us = now + s_tasks[i].period_us;
+                s_tasks[i].run();
+            }
         }
     }
 
@@ -271,6 +311,14 @@ bool dronecan_canfd_enabled(void)
 int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t priority,
                            uint8_t *inout_transfer_id, const void *payload, uint16_t payload_len)
 {
+    /* Anonymous node: libcanard would either refuse this transfer or, for a payload of at
+     * most 7 bytes and a data type id below 4, put it on the bus as an anonymous transfer.
+     * Node ID 0 is reserved for allocator traffic, so nothing may leave the node. */
+    if (!dronecan_node_id_is_set())
+    {
+        return -CANARD_ERROR_NODE_ID_NOT_SET;
+    }
+
     CanardTxTransfer transfer;
     canardInitTxTransfer(&transfer);
     transfer.transfer_type = CanardTransferTypeBroadcast;

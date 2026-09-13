@@ -54,6 +54,19 @@ use the committed output in `Thirdparty/dronecan_msgs`.
 
 ## Behaviour notes
 
+- **A node without a node ID is anonymous, and silent.** `DRONECAN_NODE_ID` may be `0`
+  (`-DDRONECAN_NODE_ID=0`) meaning unset: the node then waits for the DNA server and
+  `dronecan_set_node_id()` installs the ID it hands out (once - libcanard assigns the local
+  node ID exactly once, so a second call is refused). While unset nothing is transmitted:
+  the periodic scheduler does not run (no heartbeat, and the schedule is not advanced, so
+  the first heartbeat leaves on the first spin after the allocation) and
+  `dronecan_broadcast()` returns `-CANARD_ERROR_NODE_ID_NOT_SET` before libcanard could put
+  an _anonymous_ transfer on the bus - node ID 0 is reserved for allocator traffic. No
+  received transfer is dispatched either: `should_accept()` refuses everything while the
+  local node ID is unset, which is load bearing because 0 is also the address a broadcast
+  carries, so libcanard's own address filter cannot reject a request that was sent to node 0. The allocator is not implemented yet: `uavcan.protocol.dynamic_node_id` is not in the
+  whitelist, its `Allocate` transfer has to be accepted in `should_accept()` _above_ that
+  check, and the allocated ID has to survive a reboot (flash/option bytes).
 - **CAN FD is a runtime switch.** `dronecan_set_canfd(bool)` affects transfers the
   node initiates (broadcasts, requests). Responses mirror the transport of the
   incoming request, so a classic-only requester always gets classic frames.

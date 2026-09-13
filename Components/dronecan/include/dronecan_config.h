@@ -1,6 +1,8 @@
 #pragma once
 
-/* Node identity: a Header. Optionally overridden with -DDRONECAN_NODE_ID=<1..127>. */
+/* Node identity: a Header. Optionally overridden with -DDRONECAN_NODE_ID=<0..127>.
+ * 0 = unset: the node starts anonymous and stays silent until the DNA server hands it an
+ * ID, see dronecan_set_node_id(). */
 #ifndef DRONECAN_NODE_ID
 #define DRONECAN_NODE_ID 42
 #endif
@@ -38,8 +40,8 @@
 /* Runtime switch, see dronecan_set_canfd(). */
 #define DRONECAN_CANFD_DEFAULT 0
 
-#if DRONECAN_NODE_ID < 1 || DRONECAN_NODE_ID > 127
-#error "DRONECAN_NODE_ID must be in range 1..127"
+#if DRONECAN_NODE_ID < 0 || DRONECAN_NODE_ID > 127
+#error "DRONECAN_NODE_ID must be 0 (unset, DNA) or in range 1..127"
 #endif
 
 #if DRONECAN_RX_RING_FRAMES < 2 || (DRONECAN_RX_RING_FRAMES & (DRONECAN_RX_RING_FRAMES - 1)) != 0

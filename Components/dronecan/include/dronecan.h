@@ -58,6 +58,15 @@ bool dronecan_rx_push_from_isr(const CanardCANFrame *frame);
 uint64_t dronecan_micros(void);
 CanardInstance *dronecan_instance(void);
 
+/* Node identity. An unset (anonymous) node has no address: it transmits nothing and no
+ * received transfer is dispatched to a handler, so it stays invisible and silent until
+ * the DNA server allocates an ID. */
+bool dronecan_node_id_is_set(void);
+
+/* Installs the ID handed out by the allocator. Returns false when node_id is out of range
+ * or an ID is already in force (libcanard assigns the local node ID exactly once). */
+bool dronecan_set_node_id(uint8_t node_id);
+
 /* Hardware watchdog. Takes the port explicitly because it has to run before
  * dronecan_init(): the clock and peripheral init can fail into an infinite loop, which
  * only a running watchdog escapes. No-ops when the port is NULL or has no hook. */
