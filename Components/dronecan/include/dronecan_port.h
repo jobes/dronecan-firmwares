@@ -32,4 +32,10 @@ typedef struct
     /* Optional (NULL allowed). Reloads the watchdog. Called once per main loop pass,
      * never from an interrupt, so a stalled main loop is not kept alive. */
     void (*watchdog_kick)(void);
+
+    /* Optional (NULL allowed). Returns the frames the controller finished transmitting
+     * since the previous call and stores the frames it still holds. The gap between handed
+     * over, transmitted and held is what the controller gave up on. Without this hook a
+     * frame counts as transmitted as soon as tx() accepted it. */
+    uint32_t (*tx_status)(uint32_t *out_pending);
 } DroneCanPort;

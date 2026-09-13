@@ -5,18 +5,18 @@ Started for the IAS sensor node, intended as the base for other sensor firmwares
 
 ## Layout
 
-| Path                               | Purpose                                                             |
-| ---------------------------------- | ------------------------------------------------------------------- |
-| `include/dronecan.h`               | Public API: init, spin, broadcast, respond, CAN FD switch, stats    |
-| `include/dronecan_config.h`        | Per firmware config (node id, name, pool, ring, deadlines, periods) |
-| `include/dronecan_port.h`          | The only hardware contract: init, tx, micros, reset, uid, watchdog  |
-| `include/dronecan_handlers.h`      | Handler registry types                                              |
-| `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart            |
-| `src/dronecan_handlers.c`          | The support matrix: one sorted row per supported message            |
-| `src/msgs/msg_*.c`                 | One module per message (state + publish + on_request)               |
-| `port/dronecan_port_stm32_fdcan.c` | The only file touching the HAL (FDCAN1 + IRQ + IWDG)                |
-| `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                 |
-| `tests/`                           | Host tests (Unity + fake port + in-memory bus)                      |
+| Path                               | Purpose                                                                            |
+| ---------------------------------- | ---------------------------------------------------------------------------------- |
+| `include/dronecan.h`               | Public API: init, spin, broadcast, respond, CAN FD switch, stats                   |
+| `include/dronecan_config.h`        | Per firmware config (node id, name, pool, ring, deadlines, periods)                |
+| `include/dronecan_port.h`          | The only hardware contract: init, tx, tx completions, micros, reset, uid, watchdog |
+| `include/dronecan_handlers.h`      | Handler registry types                                                             |
+| `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart                           |
+| `src/dronecan_handlers.c`          | The support matrix: one sorted row per supported message                           |
+| `src/msgs/msg_*.c`                 | One module per message (state + publish + on_request)                              |
+| `port/dronecan_port_stm32_fdcan.c` | The only file touching the HAL (FDCAN1 + IRQ + IWDG)                               |
+| `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                                |
+| `tests/`                           | Host tests (Unity + fake port + in-memory bus)                                     |
 
 The core is HAL free so it can be compiled and tested on the host.
 
@@ -69,7 +69,10 @@ use the committed output in `Thirdparty/dronecan_msgs`.
   `canardCleanupStaleTransfers()` drop queued frames whose deadline expired. Without
   it a bus with no ACKer stalls the TX queue for ever. `dronecan_broadcast()` /
   `dronecan_respond()` set `now + DRONECAN_TX_DEADLINE_US` automatically; cleanup
-  runs every `DRONECAN_CLEANUP_INTERVAL_US`.
+  runs every `DRONECAN_CLEANUP_INTERVAL_US`. The value is **1 s, the one the transport
+  spec recommends** (4.1, Timing: a transfer "should be aborted if it cannot be
+  completed in 1 second"), and such an aborted transfer is counted as a transport error
+  (`DroneCanStats.tx_aborted`).
 - **Work is burst limited.** `DRONECAN_RX_BURST` / `DRONECAN_TX_BURST` bound one
   `dronecan_spin_once()` call, so a large multi frame response is spread over
   several iterations of the main loop. Call it as often as possible.
@@ -77,6 +80,65 @@ use the committed output in `Thirdparty/dronecan_msgs`.
   frame into a lock free SPSC ring; all libcanard calls happen in the main loop.
 - **Responses are queued, then the restart happens.** `uavcan.protocol.RestartNode`
   answers first and resets after `DRONECAN_RESTART_DELAY_US`.
+
+## Transport statistics and the standard
+
+`uavcan.protocol.GetTransportStats` defines the two error fields for **different
+layers**, so they must not be mixed (`src/msgs/msg_get_transport_stats.c`):
+
+| Standard field                  | Layer              | Fed from                                                                                                                                                   |
+| ------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transfer_errors`               | UAVCAN transport   | `transport_errors` (RX decode failures, refused builds) + `tx_aborted` (1 s deadline expiry)                                                               |
+| `can_iface_stats[0].errors`     | CAN, per interface | `tx_dropped` (frames the controller gave up on) + `tx_error` + `rx_overflow` + `rx_lost` + `bus_off_count` + `error_warning_count` + `error_passive_count` |
+| `frames_tx` / `frames_rx`       | CAN                | frames the controller finished transmitting / frames taken out of the RX ring                                                                              |
+| `transfers_tx` / `transfers_rx` | UAVCAN transport   | transfers libcanard accepted for TX / transfers received and dispatched                                                                                    |
+
+Limits that must not be misread:
+
+- **Only real transport errors are counted.** libcanard returns a negative code both for a
+  broken transfer and for the normal "this node does not subscribe to that data type", so
+  `RX_NOT_WANTED`, `RX_WRONG_ADDRESS` (unicast traffic of other nodes) and
+  `RX_INCOMPATIBLE_PACKET` (a non DroneCAN frame - spec 4.1 allows sharing the bus with
+  other CAN protocols) are filtered out by `is_transport_error()`. Without that filter the
+  field would track foreign bus traffic instead of errors.
+- **`errors` counts error warning / error passive entries, not individual bus errors.**
+  TEC/REC are not exposed by the HAL, so the state transitions reported by
+  `HAL_FDCAN_ErrorStatusCallback()` are the proxy. Both interrupts used to be enabled and
+  then dropped on the floor; `FDCAN_IT_ERROR_LOGGING_OVERFLOW` is still enabled but
+  meaningless, because the error log is not configured.
+- **`tx_aborted` is a lower bound.** The expired head is reaped and counted in
+  `dronecan_spin_once()` before cleanup sees it, but a frame that expires deeper in the
+  priority ordered TX queue is still removed by `canardCleanupStaleTransfers()` silently.
+- **A frame waiting for the bus is not an error, a frame the controller gave up on is.**
+  Because `frames_tx` counts real transmissions, the three counters give the fourth piece
+  of information for free:
+  `tx_dropped = frames_tx_queued - frames_tx - tx_pending` (computed in the service, so it
+  is consistent at the instant of the request). `tx_pending` is the gauge of frames the
+  controller still holds, read as `depth - HAL_FDCAN_GetTxFifoFreeLevel()`; the depth is
+  measured at init while the FIFO is empty instead of hard-coded. The identity holds
+  whether the controller keeps a stuck frame for later or cancels it, so no assumption
+  about its bus off policy is baked in. That is what makes a bus nobody acknowledges show
+  up in `errors` as soon as frames are given up on, and not only once the controller goes
+  bus off. The gauge is sampled once per main loop pass, so a cancellation is reported from
+  the next pass on.
+- **`frames_tx` counts transmitted frames, not accepted ones.** Every Tx element is stored
+  with `FDCAN_STORE_TX_EVENTS` and `port_tx_status()` drains the Tx Event FIFO once per
+  `dronecan_spin_once()`. An event is written only after a frame left the bus, so with
+  `AutoRetransmission = ENABLE` a lone node or a wrong bitrate no longer inflates the
+  counter, and frames aborted by a bus off are not counted. The G0 message RAM is
+  hard-wired (there is no `TXEFC` register on this device) and holds as many Tx event
+  elements as Tx FIFO elements, so at most one pass worth of events can be pending and
+  none can be lost. A port without the optional `tx_status` hook falls back to counting
+  an accepted frame as transmitted, which is right for a port that owns no queue (the host
+  test bus).
+- **ISR updated counters are 32 bit.** `rx_overflow`, `rx_lost`, `bus_off_count`,
+  `error_warning_count` and `error_passive_count` are incremented from interrupt context
+  and a 64 bit increment is not atomic on cortex-m0plus. They wrap after 2^32 events, which
+  needs a permanently broken bus. Main loop counters are 64 bit, so the 48 bit fields of
+  the standard are not needlessly truncated.
+- **One CAN interface** (`CANARD_MULTI_IFACE=0`), so `can_iface_stats` carries a single
+  entry. A redundant bus would need per interface counters, as the standard requires every
+  transfer to be emitted on all interfaces simultaneously.
 
 ## STM32G0B1 specifics
 

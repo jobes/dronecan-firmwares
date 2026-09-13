@@ -6,6 +6,9 @@ static FakeBus s_bus;
 static uint64_t s_time_us;
 static bool s_force_tx;
 static DroneCanTxResult s_forced_result;
+static uint32_t s_completed;
+static uint32_t s_pending;
+static bool s_stall_completions;
 
 uint32_t fake_reset_count;
 uint32_t fake_watchdog_start_count;
@@ -25,7 +28,25 @@ static DroneCanTxResult fake_tx(const CanardCANFrame *frame)
 
     s_bus.frames[s_bus.count] = *frame;
     s_bus.count++;
+
+    /* A stalled bus accepts the frame and never gets it onto the wire. */
+    if (s_stall_completions)
+    {
+        s_pending++;
+    }
+    else
+    {
+        s_completed++;
+    }
     return DRONECAN_TX_OK;
+}
+
+static uint32_t fake_tx_status(uint32_t *out_pending)
+{
+    const uint32_t completed = s_completed;
+    s_completed = 0U;
+    *out_pending = s_pending;
+    return completed;
 }
 
 static uint64_t fake_micros(void)
@@ -65,6 +86,18 @@ const DroneCanPort fake_port = {
     .get_unique_id = fake_get_unique_id,
     .watchdog_init = fake_watchdog_init,
     .watchdog_kick = fake_watchdog_kick,
+    .tx_status = fake_tx_status,
+};
+
+/* A controller that cannot tell what it transmitted. */
+const DroneCanPort fake_port_without_tx_status = {
+    .init = NULL,
+    .tx = fake_tx,
+    .micros = fake_micros,
+    .reset = fake_reset,
+    .get_unique_id = fake_get_unique_id,
+    .watchdog_init = fake_watchdog_init,
+    .watchdog_kick = fake_watchdog_kick,
 };
 
 const DroneCanPort fake_port_without_watchdog = {
@@ -90,6 +123,9 @@ void fake_port_reset(void)
     s_time_us = 0;
     s_force_tx = false;
     s_forced_result = DRONECAN_TX_OK;
+    s_completed = 0U;
+    s_pending = 0U;
+    s_stall_completions = false;
     fake_reset_count = 0;
     fake_watchdog_start_count = 0;
     fake_watchdog_timeout_ms = 0;
@@ -125,6 +161,17 @@ void fake_port_force_tx(DroneCanTxResult result)
 void fake_port_force_tx_off(void)
 {
     s_force_tx = false;
+}
+
+void fake_port_stall_completions(bool stall)
+{
+    s_stall_completions = stall;
+}
+
+/* The controller gives up on the frames it is holding (e.g. they are cancelled). */
+void fake_port_drop_pending(void)
+{
+    s_pending = 0U;
 }
 
 void fake_port_drain_to(CanardInstance *peer)

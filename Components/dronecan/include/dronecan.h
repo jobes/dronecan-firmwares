@@ -8,17 +8,34 @@
 #include "dronecan_config.h"
 #include "dronecan_port.h"
 
+/* Raw counters, mapped to uavcan.protocol.GetTransportStats in
+ * src/msgs/msg_get_transport_stats.c. The two error fields of the standard belong to
+ * different layers there: transfer_errors is the UAVCAN transport, the per interface
+ * errors are the CAN layer. Counters written from an interrupt stay 32 bit (a 64 bit
+ * increment is not atomic on cortex-m0plus), main loop counters are 64 bit because the
+ * standard fields are uint48. */
 typedef struct
 {
-    uint32_t transfers_tx;
-    uint32_t transfers_rx;
-    uint32_t frames_tx;
-    uint32_t frames_rx;
-    uint32_t rx_overflow; /* software RX ring full */
-    uint32_t rx_lost;     /* dropped by the CAN controller, RX FIFO full */
-    uint32_t tx_busy;
-    uint32_t tx_error;
-    uint32_t bus_off_count;
+    /* UAVCAN transport layer. */
+    uint64_t transfers_tx;     /* transfers accepted by libcanard for transmission */
+    uint64_t transfers_rx;     /* transfers completely received and dispatched */
+    uint32_t transport_errors; /* transfers libcanard refused to build or decode */
+    uint32_t tx_aborted;       /* frames aborted at the 1 s deadline */
+
+    /* CAN layer, single interface. */
+    uint64_t frames_rx;           /* frames taken out of the RX ring */
+    uint64_t frames_tx;           /* frames the controller finished transmitting */
+    uint64_t frames_tx_queued;    /* frames the controller accepted */
+    uint32_t tx_pending;          /* frames the controller still holds */
+    uint32_t tx_error;            /* controller refused the frame (not a full FIFO) */
+    uint32_t rx_overflow;         /* software RX ring full, ISR */
+    uint32_t rx_lost;             /* dropped by the controller, RX FIFO0 full, ISR */
+    uint32_t bus_off_count;       /* bus off transitions, ISR */
+    uint32_t error_warning_count; /* error warning state entered, ISR */
+    uint32_t error_passive_count; /* error passive state entered, ISR */
+
+    /* Diagnostics, not reported in GetTransportStats. */
+    uint32_t tx_busy; /* controller TX FIFO full, the burst was stopped */
 } DroneCanStats;
 
 /* The generated *_encode() takes the TAO flag only when TAO support is compiled in.
@@ -70,6 +87,11 @@ void dronecan_report_bus_off(void);
 
 /* ISR safe. Counts a frame the CAN controller had to drop because its RX FIFO was full. */
 void dronecan_report_rx_lost(void);
+
+/* ISR safe. Counts entering the CAN error warning / error passive state. Both are CAN
+ * layer errors, so both feed can_iface_stats[].errors of GetTransportStats. */
+void dronecan_report_error_warning(void);
+void dronecan_report_error_passive(void);
 
 void dronecan_get_stats(DroneCanStats *out);
 CanardPoolAllocatorStatistics dronecan_get_pool_stats(void);

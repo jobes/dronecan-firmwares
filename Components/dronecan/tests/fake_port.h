@@ -18,6 +18,8 @@ typedef struct
 extern const DroneCanPort fake_port;
 /* The same fake without the optional watchdog hooks, i.e. a port that cannot be armed. */
 extern const DroneCanPort fake_port_without_watchdog;
+/* The same fake without the optional tx completion hook. */
+extern const DroneCanPort fake_port_without_tx_status;
 extern uint32_t fake_reset_count;
 extern uint32_t fake_watchdog_start_count;
 extern uint32_t fake_watchdog_timeout_ms;
@@ -35,6 +37,11 @@ uint64_t fake_port_time_us(void);
 /* Simulate a bus where nothing is acknowledged. */
 void fake_port_force_tx(DroneCanTxResult result);
 void fake_port_force_tx_off(void);
+
+/* A bus that accepts frames but never completes them (no ACK). */
+void fake_port_stall_completions(bool stall);
+/* The controller gives up on the frames it is holding. */
+void fake_port_drop_pending(void);
 
 /* Push everything our node transmitted into another canard instance. */
 void fake_port_drain_to(CanardInstance *peer);

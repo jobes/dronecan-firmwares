@@ -24,8 +24,9 @@
  * below the 32768 ms the 12 bit reload can reach. */
 #define DRONECAN_WATCHDOG_TIMEOUT_MS 4000
 
-/* Microseconds. */
-#define DRONECAN_TX_DEADLINE_US 100000
+/* Microseconds. Spec 4.1 (Timing) recommends aborting a transfer that cannot complete
+ * within one second, so the deadline follows the standard. */
+#define DRONECAN_TX_DEADLINE_US 1000000
 #define DRONECAN_CLEANUP_INTERVAL_US 100000
 #define DRONECAN_STATUS_PERIOD_US 1000000
 #define DRONECAN_RESTART_DELAY_US 100000

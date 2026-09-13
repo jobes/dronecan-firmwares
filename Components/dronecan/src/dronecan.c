@@ -62,6 +62,25 @@ static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, ui
     return true;
 }
 
+/* libcanard reports a negative code both for a broken transfer and for the normal "not
+ * subscribed" outcome. NOT_WANTED, WRONG_ADDRESS and INCOMPATIBLE_PACKET are ordinary
+ * bus traffic (other nodes, other protocols), not errors. */
+static bool is_transport_error(int16_t result)
+{
+    switch (result)
+    {
+    case -CANARD_ERROR_OUT_OF_MEMORY:
+    case -CANARD_ERROR_RX_MISSED_START:
+    case -CANARD_ERROR_RX_WRONG_TOGGLE:
+    case -CANARD_ERROR_RX_UNEXPECTED_TID:
+    case -CANARD_ERROR_RX_SHORT_FRAME:
+    case -CANARD_ERROR_RX_BAD_CRC:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void on_reception(CanardInstance *ins, CanardRxTransfer *transfer)
 {
     const DroneCanHandlerEntry *entry =
@@ -112,7 +131,10 @@ void dronecan_spin_once(void)
     for (uint8_t i = 0; (i < DRONECAN_RX_BURST) && rx_pop(&frame); i++)
     {
         s_stats.frames_rx++;
-        canardHandleRxFrame(&s_canard, &frame, now);
+        if (is_transport_error(canardHandleRxFrame(&s_canard, &frame, now)))
+        {
+            s_stats.transport_errors++;
+        }
     }
 
     for (uint32_t i = 0; i < (sizeof(s_tasks) / sizeof(s_tasks[0])); i++)
@@ -132,15 +154,30 @@ void dronecan_spin_once(void)
             break;
         }
 
+#if CANARD_ENABLE_DEADLINE
+        /* Abort it here so it can be counted; cleanup would drop it silently. */
+        if (now > queued->deadline_usec)
+        {
+            canardPopTxQueue(&s_canard);
+            s_stats.tx_aborted++;
+            continue;
+        }
+#endif
+
         const DroneCanTxResult result = s_port->tx(queued);
         if (result == DRONECAN_TX_OK)
         {
             canardPopTxQueue(&s_canard);
-            s_stats.frames_tx++;
+            s_stats.frames_tx_queued++;
+            if (s_port->tx_status == NULL)
+            {
+                /* No controller queue: accepting the frame is sending it. */
+                s_stats.frames_tx++;
+            }
         }
         else if (result == DRONECAN_TX_BUSY)
         {
-            /* libcanard drops frames whose deadline expired, see canardCleanupStaleTransfers(). */
+            /* The frame stays queued and is retried at the next pass. */
             s_stats.tx_busy++;
             break;
         }
@@ -149,6 +186,13 @@ void dronecan_spin_once(void)
             s_stats.tx_error++;
             break;
         }
+    }
+
+    if (s_port->tx_status != NULL)
+    {
+        uint32_t pending = 0U;
+        s_stats.frames_tx += s_port->tx_status(&pending);
+        s_stats.tx_pending = pending;
     }
 
     if ((now - s_last_cleanup_us) >= DRONECAN_CLEANUP_INTERVAL_US)
@@ -251,6 +295,10 @@ int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t pr
     {
         s_stats.transfers_tx++;
     }
+    else if (is_transport_error(result))
+    {
+        s_stats.transport_errors++;
+    }
     return result;
 }
 
@@ -281,6 +329,10 @@ int16_t dronecan_respond(CanardRxTransfer *request, uint64_t signature, uint16_t
     {
         s_stats.transfers_tx++;
     }
+    else if (is_transport_error(result))
+    {
+        s_stats.transport_errors++;
+    }
     return result;
 }
 
@@ -305,6 +357,16 @@ void dronecan_report_bus_off(void)
 void dronecan_report_rx_lost(void)
 {
     s_stats.rx_lost++;
+}
+
+void dronecan_report_error_warning(void)
+{
+    s_stats.error_warning_count++;
+}
+
+void dronecan_report_error_passive(void)
+{
+    s_stats.error_passive_count++;
 }
 
 void dronecan_get_stats(DroneCanStats *out)

@@ -24,17 +24,17 @@ static void test_heartbeat_id_and_cadence(void)
     TEST_ASSERT_EQUAL_UINT16(1U, bus->count);
 
     const CanardCANFrame *first = &bus->frames[0];
-    const uint32_t expected_id = ((uint32_t) CANARD_TRANSFER_PRIORITY_LOW << 24U) |
-                                 ((uint32_t) UAVCAN_PROTOCOL_NODESTATUS_ID << 8U) |
-                                 (uint32_t) DRONECAN_NODE_ID;
+    const uint32_t expected_id = ((uint32_t)CANARD_TRANSFER_PRIORITY_LOW << 24U) |
+                                 ((uint32_t)UAVCAN_PROTOCOL_NODESTATUS_ID << 8U) |
+                                 (uint32_t)DRONECAN_NODE_ID;
     TEST_ASSERT_EQUAL_HEX32(expected_id, first->id & CANARD_CAN_EXT_ID_MASK);
     TEST_ASSERT_TRUE((first->id & CANARD_CAN_FRAME_EFF) != 0U);
     TEST_ASSERT_FALSE(first->canfd);
     /* payload + tail byte (start/end of transfer bits + transfer id) */
     TEST_ASSERT_EQUAL_UINT8(UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE + 1U, first->data_len);
-    TEST_ASSERT_EQUAL_HEX8(0xC0U, (uint8_t) (first->data[first->data_len - 1U] & 0xE0U));
+    TEST_ASSERT_EQUAL_HEX8(0xC0U, (uint8_t)(first->data[first->data_len - 1U] & 0xE0U));
 
-    const uint8_t first_tid = (uint8_t) (first->data[first->data_len - 1U] & 0x1FU);
+    const uint8_t first_tid = (uint8_t)(first->data[first->data_len - 1U] & 0x1FU);
 
     /* Half a period later: nothing new. */
     fake_port_advance(DRONECAN_STATUS_PERIOD_US / 2U);
@@ -45,8 +45,8 @@ static void test_heartbeat_id_and_cadence(void)
     fake_port_advance(DRONECAN_STATUS_PERIOD_US / 2U);
     dronecan_spin_once();
     TEST_ASSERT_EQUAL_UINT16(2U, bus->count);
-    TEST_ASSERT_EQUAL_UINT8((uint8_t) ((first_tid + 1U) & 0x1FU),
-                            (uint8_t) (bus->frames[1].data[bus->frames[1].data_len - 1U] & 0x1FU));
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)((first_tid + 1U) & 0x1FU),
+                            (uint8_t)(bus->frames[1].data[bus->frames[1].data_len - 1U] & 0x1FU));
 
     /* uptime_sec is the first payload field, 1 s after the first heartbeat. */
     TEST_ASSERT_EQUAL_UINT8(1U, bus->frames[1].data[0]);
@@ -59,8 +59,8 @@ static void test_stats_counters(void)
 
     DroneCanStats stats;
     dronecan_get_stats(&stats);
-    TEST_ASSERT_EQUAL_UINT32(1U, stats.transfers_tx);
-    TEST_ASSERT_EQUAL_UINT32(1U, stats.frames_tx);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.transfers_tx);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_tx);
     TEST_ASSERT_EQUAL_UINT32(0U, stats.rx_overflow);
 }
 
@@ -105,8 +105,10 @@ static void test_stalled_bus_keeps_queue_bounded(void)
     DroneCanStats stats;
     dronecan_get_stats(&stats);
     TEST_ASSERT_TRUE(stats.tx_busy > 0U);
-    TEST_ASSERT_EQUAL_UINT32(10U, stats.transfers_tx);
-    TEST_ASSERT_EQUAL_UINT32(0U, stats.frames_tx);
+    TEST_ASSERT_EQUAL_UINT64(10U, stats.transfers_tx);
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.frames_tx);
+    /* A transfer the stalled bus cannot carry is aborted at the deadline. */
+    TEST_ASSERT_TRUE(stats.tx_aborted > 0U);
 
     /* CANARD_ENABLE_DEADLINE + canardCleanupStaleTransfers() keep this bounded. */
     const CanardPoolAllocatorStatistics pool = dronecan_get_pool_stats();
@@ -124,8 +126,41 @@ static void test_tx_error_is_counted(void)
     DroneCanStats stats;
     dronecan_get_stats(&stats);
     TEST_ASSERT_EQUAL_UINT32(1U, stats.tx_error);
-    TEST_ASSERT_EQUAL_UINT32(0U, stats.frames_tx);
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.frames_tx);
     TEST_ASSERT_EQUAL_UINT16(0U, fake_port_bus()->count);
+}
+
+/* The standard counts frames that reached the bus, not frames the controller accepted. */
+static void test_frames_tx_counts_transmitted_not_accepted(void)
+{
+    setup();
+
+    DroneCanStats stats;
+    dronecan_spin_once();
+    dronecan_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_tx);
+
+    /* Nothing on the bus acknowledges anything from now on. */
+    fake_port_stall_completions(true);
+    fake_port_advance(DRONECAN_STATUS_PERIOD_US);
+    dronecan_spin_once();
+
+    dronecan_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT16(2U, fake_port_bus()->count); /* the port took it */
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_tx);        /* the bus never did */
+}
+
+/* A port that owns no queue counts an accepted frame as transmitted. */
+static void test_frames_tx_falls_back_without_completion_hook(void)
+{
+    fake_port_reset();
+    dronecan_init(&fake_port_without_tx_status);
+
+    dronecan_spin_once();
+
+    DroneCanStats stats;
+    dronecan_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_tx);
 }
 
 static void test_canfd_switch_takes_effect_without_reinit(void)
@@ -195,5 +230,7 @@ int main(void)
     RUN_TEST(test_rx_ring_overflow_is_counted);
     RUN_TEST(test_stalled_bus_keeps_queue_bounded);
     RUN_TEST(test_tx_error_is_counted);
+    RUN_TEST(test_frames_tx_counts_transmitted_not_accepted);
+    RUN_TEST(test_frames_tx_falls_back_without_completion_hook);
     return UNITY_END();
 }

@@ -72,6 +72,8 @@ static uint32_t bytes_to_dlc(uint8_t len)
 
 static uint16_t s_reset_reason;
 static bool s_reset_cause_captured;
+/* Tx FIFO depth, measured while the FIFO is empty in port_init(). */
+static uint32_t s_tx_fifo_depth;
 /* Sticky failing port source line. The watchdog is armed before port_init(), so its
  * failure has to survive the clean status write at the end of port_init(). */
 static uint16_t s_failed_line;
@@ -191,6 +193,10 @@ static void port_init(void)
         return;
     }
 
+    /* Every element is free right after Start, so the free level is the depth. The G0
+     * message RAM is hard-wired, there is no size register to read. */
+    s_tx_fifo_depth = HAL_FDCAN_GetTxFifoFreeLevel(&DRONECAN_FDCAN);
+
     /* A clean init still has to report the reset reason: there is no failing line. */
     port_set_vendor_status(0U);
 }
@@ -215,7 +221,7 @@ static DroneCanTxResult port_tx(const CanardCANFrame *frame)
 #else
     header.FDFormat = FDCAN_CLASSIC_CAN;
 #endif
-    header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    header.TxEventFifoControl = FDCAN_STORE_TX_EVENTS;
     header.MessageMarker = 0U;
 
     if (HAL_FDCAN_AddMessageToTxFifoQ(&DRONECAN_FDCAN, &header, (uint8_t *)frame->data) != HAL_OK)
@@ -391,6 +397,30 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
     }
 }
 
+/* An event is stored only after a frame was really transmitted, and the message RAM
+ * reserves as many Tx event elements as Tx FIFO elements, so draining every pass cannot
+ * lose one. Frames the controller gave up on produce no event. */
+static uint32_t port_tx_status(uint32_t *out_pending)
+{
+    uint32_t completed = 0U;
+
+    while ((DRONECAN_FDCAN.Instance->TXEFS & FDCAN_TXEFS_EFFL) != 0U)
+    {
+        FDCAN_TxEventFifoTypeDef event;
+        if (HAL_FDCAN_GetTxEvent(&DRONECAN_FDCAN, &event) != HAL_OK)
+        {
+            break;
+        }
+        completed++;
+    }
+
+    /* Accepted but not on the bus yet. */
+    const uint32_t free_level = HAL_FDCAN_GetTxFifoFreeLevel(&DRONECAN_FDCAN);
+    *out_pending = (s_tx_fifo_depth > free_level) ? (s_tx_fifo_depth - free_level) : 0U;
+
+    return completed;
+}
+
 void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hfdcan, uint32_t ErrorStatusITs)
 {
     (void)hfdcan;
@@ -398,6 +428,16 @@ void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hfdcan, uint32_t ErrorSt
     if ((ErrorStatusITs & FDCAN_IT_BUS_OFF) != 0U)
     {
         dronecan_report_bus_off();
+    }
+
+    /* TEC or REC crossed 96 / 127, the controller has accumulated errors. */
+    if ((ErrorStatusITs & FDCAN_IT_ERROR_WARNING) != 0U)
+    {
+        dronecan_report_error_warning();
+    }
+    if ((ErrorStatusITs & FDCAN_IT_ERROR_PASSIVE) != 0U)
+    {
+        dronecan_report_error_passive();
     }
 }
 
@@ -409,4 +449,5 @@ const DroneCanPort dronecan_port_stm32_fdcan = {
     .get_unique_id = port_get_unique_id,
     .watchdog_init = port_watchdog_init,
     .watchdog_kick = port_watchdog_kick,
+    .tx_status = port_tx_status,
 };

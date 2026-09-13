@@ -86,8 +86,13 @@ static void peer_init(void)
     canardSetLocalNodeID(&s_peer, PEER_NODE_ID);
 }
 
-static void peer_send_request(uint64_t signature, uint16_t data_type_id, const void *payload,
-                              uint16_t payload_len, bool canfd)
+typedef void (*FrameMutator)(CanardCANFrame *frame);
+
+/* Builds a request on the peer, lets the caller mutate every frame before it reaches
+ * our node, and pushes the result into the node's RX ring. */
+static void peer_send_request_mutated(uint64_t signature, uint16_t data_type_id,
+                                      const void *payload, uint16_t payload_len, bool canfd,
+                                      FrameMutator mutate)
 {
     static uint8_t tid;
 
@@ -110,9 +115,33 @@ static void peer_send_request(uint64_t signature, uint16_t data_type_id, const v
     const CanardCANFrame *frame;
     while ((frame = canardPeekTxQueue(&s_peer)) != NULL)
     {
-        TEST_ASSERT_TRUE(dronecan_rx_push_from_isr(frame));
+        CanardCANFrame copy = *frame;
+        if (mutate != NULL)
+        {
+            mutate(&copy);
+        }
+        TEST_ASSERT_TRUE(dronecan_rx_push_from_isr(&copy));
         canardPopTxQueue(&s_peer);
     }
+}
+
+static void peer_send_request(uint64_t signature, uint16_t data_type_id, const void *payload,
+                              uint16_t payload_len, bool canfd)
+{
+    peer_send_request_mutated(signature, data_type_id, payload, payload_len, canfd, NULL);
+}
+
+/* A service request of a data type this node does not serve: ordinary bus traffic. */
+static void retarget_to_unhandled_data_type(CanardCANFrame *frame)
+{
+    frame->id = (frame->id & ~0x00FF0000U) | (0x55U << 16U);
+}
+
+/* Turns a valid single frame transfer into a continuation frame by clearing the start of
+ * transfer bit of the tail byte. */
+static void clear_start_of_transfer(CanardCANFrame *frame)
+{
+    frame->data[frame->data_len - 1U] &= (uint8_t)~0x80U;
 }
 
 static uint16_t s_frames_sent;
@@ -229,32 +258,127 @@ static void test_get_transport_stats(void)
     TEST_ASSERT_TRUE(s_stats.transfers_rx > 0U);
 }
 
-/* Frames the CAN controller had to drop must show up in both error counters. */
-static void test_get_transport_stats_counts_frames_lost_by_controller(void)
+/* Reads GetTransportStats back from the node and stores the decoded response. */
+static void read_transport_stats(void)
+{
+    s_got_stats = false;
+    peer_send_request(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_SIGNATURE,
+                      UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, NULL, 0U, false);
+    pump_to_peer(4U);
+    TEST_ASSERT_TRUE(s_got_stats);
+}
+
+/* The standard splits the two error fields: can_iface_stats[].errors is the CAN layer
+ * (per interface), transfer_errors is the UAVCAN transport layer. Mixing them - the node
+ * used to count everything into transfer_errors - hides which layer is actually broken. */
+static void test_get_transport_stats_separates_can_and_transport_errors(void)
 {
     fake_port_reset();
     dronecan_init(&fake_port);
     peer_init();
 
     dronecan_spin_once();
-    peer_send_request(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_SIGNATURE,
-                      UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, NULL, 0U, false);
-    pump_to_peer(4U);
-
-    TEST_ASSERT_TRUE(s_got_stats);
+    read_transport_stats();
     const uint64_t iface_errors = s_stats.can_iface_stats.data[0].errors;
     const uint64_t transfer_errors = s_stats.transfer_errors;
 
     dronecan_report_rx_lost();
     dronecan_report_rx_lost();
     dronecan_report_bus_off();
+    dronecan_report_error_warning();
+    dronecan_report_error_passive();
 
-    peer_send_request(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_SIGNATURE,
-                      UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, NULL, 0U, false);
-    pump_to_peer(4U);
+    read_transport_stats();
 
-    TEST_ASSERT_EQUAL_UINT64(iface_errors + 2U, s_stats.can_iface_stats.data[0].errors);
-    TEST_ASSERT_EQUAL_UINT64(transfer_errors + 3U, s_stats.transfer_errors);
+    /* All five are CAN layer errors of the single interface... */
+    TEST_ASSERT_EQUAL_UINT64(iface_errors + 5U, s_stats.can_iface_stats.data[0].errors);
+    /* ...and none of them is a UAVCAN transport layer error. */
+    TEST_ASSERT_EQUAL_UINT64(transfer_errors, s_stats.transfer_errors);
+}
+
+/* Ordinary bus traffic is not an error, but a broken transfer is. */
+static void test_get_transport_stats_counts_transport_errors(void)
+{
+    fake_port_reset();
+    dronecan_init(&fake_port);
+    peer_init();
+
+    dronecan_spin_once();
+    read_transport_stats();
+    const uint64_t baseline = s_stats.transfer_errors;
+
+    DroneCanStats probe;
+    dronecan_get_stats(&probe);
+    const uint64_t frames_rx_before = probe.frames_rx;
+
+    /* A data type the node does not serve: libcanard answers CANARD_ERROR_RX_NOT_WANTED,
+     * which the standard does not define as a transport error. */
+    peer_send_request_mutated(UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_SIGNATURE,
+                              UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_ID, NULL, 0U, false,
+                              retarget_to_unhandled_data_type);
+    dronecan_spin_once();
+    /* It is still a received CAN frame, it just is not an error. */
+    dronecan_get_stats(&probe);
+    TEST_ASSERT_EQUAL_UINT64(frames_rx_before + 1U, probe.frames_rx);
+    TEST_ASSERT_EQUAL_UINT32(0U, probe.transport_errors);
+
+    read_transport_stats();
+    TEST_ASSERT_EQUAL_UINT64(baseline, s_stats.transfer_errors);
+
+    /* A continuation frame of a transfer whose start was missed: a real transport error. */
+    peer_send_request_mutated(UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_SIGNATURE,
+                              UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_ID, NULL, 0U, false,
+                              clear_start_of_transfer);
+    dronecan_spin_once();
+    dronecan_get_stats(&probe);
+    TEST_ASSERT_EQUAL_UINT32(1U, probe.transport_errors);
+
+    read_transport_stats();
+    TEST_ASSERT_EQUAL_UINT64(baseline + 1U, s_stats.transfer_errors);
+}
+
+/* Frames the controller is merely holding are not errors; frames it gave up on are. */
+static void test_get_transport_stats_counts_dropped_frames(void)
+{
+    fake_port_reset();
+    dronecan_init(&fake_port);
+    peer_init();
+
+    dronecan_spin_once();
+    read_transport_stats();
+    const uint64_t iface_errors = s_stats.can_iface_stats.data[0].errors;
+    const uint64_t transfer_errors = s_stats.transfer_errors;
+
+    /* The bus stops acknowledging, so the heartbeats pile up in the controller. */
+    fake_port_stall_completions(true);
+    for (uint32_t i = 0U; i < 2U; i++)
+    {
+        fake_port_advance(DRONECAN_STATUS_PERIOD_US);
+        dronecan_spin_once();
+    }
+
+    DroneCanStats probe;
+    dronecan_get_stats(&probe);
+    TEST_ASSERT_EQUAL_UINT32(2U, probe.tx_pending);
+    TEST_ASSERT_EQUAL_UINT64(2U, probe.frames_tx_queued - probe.frames_tx);
+
+    /* Waiting for the bus is not an error, so the CAN layer count does not move. */
+    read_transport_stats();
+    TEST_ASSERT_EQUAL_UINT64(iface_errors, s_stats.can_iface_stats.data[0].errors);
+    TEST_ASSERT_EQUAL_UINT64(transfer_errors, s_stats.transfer_errors);
+
+    /* Whatever the controller holds, once given up on it becomes a CAN layer error. One
+     * pass has to go by first: the held count is sampled per main loop pass. */
+    DroneCanStats held_snapshot;
+    dronecan_get_stats(&held_snapshot);
+    const uint32_t held = held_snapshot.tx_pending;
+    TEST_ASSERT_TRUE(held >= 2U); /* at least the two heartbeats */
+
+    fake_port_drop_pending();
+    dronecan_spin_once();
+    read_transport_stats();
+    TEST_ASSERT_EQUAL_UINT64(iface_errors + held, s_stats.can_iface_stats.data[0].errors);
+    TEST_ASSERT_EQUAL_UINT64(transfer_errors, s_stats.transfer_errors);
 }
 
 static void send_restart_request(uint64_t magic_number)
@@ -320,7 +444,9 @@ int main(void)
     RUN_TEST(test_get_node_info_canfd_uses_fewer_frames);
     RUN_TEST(test_classic_request_answered_with_classic_response);
     RUN_TEST(test_get_transport_stats);
-    RUN_TEST(test_get_transport_stats_counts_frames_lost_by_controller);
+    RUN_TEST(test_get_transport_stats_separates_can_and_transport_errors);
+    RUN_TEST(test_get_transport_stats_counts_transport_errors);
+    RUN_TEST(test_get_transport_stats_counts_dropped_frames);
     RUN_TEST(test_restart_node);
     RUN_TEST(test_restart_node_rejects_bad_magic);
     return UNITY_END();
