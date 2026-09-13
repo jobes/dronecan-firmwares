@@ -220,10 +220,25 @@ static void test_node_status_field_layout(void)
     TEST_ASSERT_EQUAL_UINT16(1234U, parsed.vendor_specific_status_code);
 }
 
+/* The stack boots in INITIALIZATION and only the application switches the node to
+ * OPERATIONAL. Must run before every test that calls a status setter: the status block is
+ * static and dronecan_init() does not reset it. */
+static void test_default_mode_is_initialization(void)
+{
+    setup();
+
+    struct uavcan_protocol_NodeStatus status;
+    memset(&status, 0, sizeof(status));
+    dronecan_node_status_get(&status);
+    TEST_ASSERT_EQUAL_UINT8(DRONECAN_MODE_INITIALIZATION, status.mode);
+    TEST_ASSERT_EQUAL_UINT8(DRONECAN_HEALTH_OK, status.health);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_heartbeat_id_and_cadence);
+    RUN_TEST(test_default_mode_is_initialization);
     RUN_TEST(test_node_status_field_layout);
     RUN_TEST(test_canfd_switch_takes_effect_without_reinit);
     RUN_TEST(test_stats_counters);

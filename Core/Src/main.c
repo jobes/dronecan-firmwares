@@ -26,6 +26,7 @@
 /* USER CODE BEGIN Includes */
 #include "dronecan.h"
 #include "dronecan_port_stm32_fdcan.h"
+#include "msgs/msg_node_status.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -96,6 +97,15 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   dronecan_init(&dronecan_port_stm32_fdcan);
+
+  /* The node boots in INITIALIZATION and only the application may advertise OPERATIONAL.
+   * A failed port init leaves health at CRITICAL, so the node must stay in INITIALIZATION. */
+  struct uavcan_protocol_NodeStatus status;
+  dronecan_node_status_get(&status);
+  if (status.health == DRONECAN_HEALTH_OK)
+  {
+    dronecan_node_status_set_mode(DRONECAN_MODE_OPERATIONAL);
+  }
 
   /* USER CODE END 2 */
 

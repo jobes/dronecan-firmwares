@@ -174,6 +174,11 @@ Limits that must not be misread:
   see the Watchdog section), so the node shows up as faulty in the GUI instead of looking
   alive but deaf. Set a breakpoint on `port_init_failed()` to see the same line in the
   debugger.
+- **The node boots in `INITIALIZATION`**, the mode the standard prescribes for the startup
+  phase, and only the application switches it to `OPERATIONAL` (`main()`, after
+  `dronecan_init()`, and only while `health` is still `OK` so a failed init is not painted
+  over). A node that never finished booting therefore says so on the bus instead of
+  claiming to operate. `GetNodeInfo` carries the same struct, so both stay consistent.
 
 ## Watchdog
 
