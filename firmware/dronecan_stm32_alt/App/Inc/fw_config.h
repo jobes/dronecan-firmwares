@@ -9,10 +9,26 @@
 #endif
 
 #ifndef DRONECAN_NODE_NAME
-#define DRONECAN_NODE_NAME "com.example.dronecan_alt"
+#define DRONECAN_NODE_NAME "com.inskycore.dronecan_node.static_air_pressure_sensor"
 #endif
 
-/* Second variant of the same board: classic CAN, no CAN FD on this bus. */
+/* Spelled out despite matching the shared defaults: each firmware bumps its own. */
+#ifndef DRONECAN_SW_VERSION_MAJOR
+#define DRONECAN_SW_VERSION_MAJOR 0
+#endif
+
+#ifndef DRONECAN_SW_VERSION_MINOR
+#define DRONECAN_SW_VERSION_MINOR 1
+#endif
+
+#ifndef DRONECAN_HW_VERSION_MAJOR
+#define DRONECAN_HW_VERSION_MAJOR 0
+#endif
+
+#ifndef DRONECAN_HW_VERSION_MINOR
+#define DRONECAN_HW_VERSION_MINOR 1
+#endif
+
 #ifndef DRONECAN_CANFD_DEFAULT
 #define DRONECAN_CANFD_DEFAULT 0
 #endif

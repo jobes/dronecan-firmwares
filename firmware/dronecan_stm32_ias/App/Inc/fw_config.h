@@ -9,13 +9,26 @@
 #endif
 
 #ifndef DRONECAN_NODE_NAME
-#define DRONECAN_NODE_NAME "com.example.dronecan_ias"
+#define DRONECAN_NODE_NAME "com.inskycore.dronecan_node.ias_sensor"
 #endif
 
-/* Boots on classic CAN: the bus is classic until something asks otherwise. The FD
- * capability stays compiled in (CANARD_ENABLE_CANFD=1, the build default), so
- * dronecan_set_canfd(true) switches the next transfer to FD frames - a per frame flag,
- * no re-init. Building with -DDRONECAN_CANFD=OFF removes the switch for good. */
+/* Spelled out despite matching the shared defaults: each firmware bumps its own. */
+#ifndef DRONECAN_SW_VERSION_MAJOR
+#define DRONECAN_SW_VERSION_MAJOR 0
+#endif
+
+#ifndef DRONECAN_SW_VERSION_MINOR
+#define DRONECAN_SW_VERSION_MINOR 1
+#endif
+
+#ifndef DRONECAN_HW_VERSION_MAJOR
+#define DRONECAN_HW_VERSION_MAJOR 0
+#endif
+
+#ifndef DRONECAN_HW_VERSION_MINOR
+#define DRONECAN_HW_VERSION_MINOR 1
+#endif
+
 #ifndef DRONECAN_CANFD_DEFAULT
 #define DRONECAN_CANFD_DEFAULT 0
 #endif
