@@ -5,7 +5,7 @@
  * value with its default; only what differs belongs here. */
 
 #ifndef DRONECAN_NODE_ID
-#define DRONECAN_NODE_ID 42
+#define DRONECAN_NODE_ID 0
 #endif
 
 #ifndef DRONECAN_NODE_NAME
