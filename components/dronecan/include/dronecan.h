@@ -90,6 +90,12 @@ bool dronecan_canfd_enabled(void);
 int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t priority,
                            uint8_t *inout_transfer_id, const void *payload, uint16_t payload_len);
 
+/* Broadcast without an address, the allocator's request channel: the one transfer that may
+ * leave a node before dronecan_set_node_id(). Classic single frame, payload at most 7 bytes. */
+int16_t dronecan_broadcast_anonymous(uint64_t signature, uint16_t data_type_id, uint8_t priority,
+                                     uint8_t *inout_transfer_id, const void *payload,
+                                     uint16_t payload_len);
+
 /* Mirrors the incoming request's transport; encode the payload with transfer->tao. */
 int16_t dronecan_respond(CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,
                          const void *payload, uint16_t payload_len);

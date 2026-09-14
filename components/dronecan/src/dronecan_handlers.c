@@ -4,9 +4,15 @@
 #include <uavcan.protocol.GetTransportStats_req.h>
 #include <uavcan.protocol.RestartNode_req.h>
 
+#include "dronecan_config.h"
 #include "msgs/msg_get_node_info.h"
 #include "msgs/msg_get_transport_stats.h"
 #include "msgs/msg_restart_node.h"
+#if DRONECAN_DNA
+#include <uavcan.protocol.dynamic_node_id.Allocation.h>
+
+#include "msgs/msg_dynamic_node_id_allocation.h"
+#endif
 
 /* Single comparison key: transfer type above, data type id below. Both fields are
  * needed because a broadcast and a request may share a data type id, and folding
@@ -55,6 +61,15 @@ const DroneCanHandlerEntry *dronecan_handler_lookup(CanardTransferType transfer_
             UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_SIGNATURE, dronecan_restart_node_on_request};
         return &s_entry;
     }
+#if DRONECAN_DNA
+    /* The allocator's answer, the only broadcast an anonymous node takes. */
+    case DRONECAN_KEY(CanardTransferTypeBroadcast, UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID):
+    {
+        static const DroneCanHandlerEntry s_entry = {
+            UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_SIGNATURE, dronecan_dna_on_allocation};
+        return &s_entry;
+    }
+#endif
     default:
         /* Per firmware messages. Only reached on a core miss, so the standard path keeps its
          * jump table and an unhandled message costs one extra compare. */

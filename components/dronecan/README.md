@@ -89,12 +89,24 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   the periodic scheduler does not run (no heartbeat, and the schedule is not advanced, so
   the first heartbeat leaves on the first spin after the allocation) and
   `dronecan_broadcast()` returns `-CANARD_ERROR_NODE_ID_NOT_SET` before libcanard could put
-  an _anonymous_ transfer on the bus - node ID 0 is reserved for allocator traffic. No
-  received transfer is dispatched either: `should_accept()` refuses everything while the
-  local node ID is unset, which is load bearing because 0 is also the address a broadcast
-  carries, so libcanard's own address filter cannot reject a request that was sent to node 0. The allocator is not implemented yet: `uavcan.protocol.dynamic_node_id` is not in the
-  whitelist, its `Allocate` transfer has to be accepted in `should_accept()` _above_ that
-  check, and the allocated ID has to survive a reboot (flash/option bytes).
+  an _anonymous_ transfer on the bus - node ID 0 is reserved for allocator traffic. Of the
+  received traffic only the allocator's `Allocation` broadcast is taken: `should_accept()`
+  refuses everything else while the local node ID is unset, which is load bearing because 0
+  is also the address a broadcast carries, so libcanard's own address filter cannot reject a
+  request that was sent to node 0.
+- **Dynamic node ID allocation is implemented, allocatee side.** It is compiled in only when
+  `DRONECAN_NODE_ID` is unset (`DRONECAN_DNA`, derived from the node ID in
+  `dronecan_config.h`), so a fixed ID firmware pays nothing for it - not even the generated
+  Allocation codec is linked. `src/msgs/msg_dynamic_node_id_allocation.c` holds the client:
+  the request timer of rules A/C, the first stage request with at most
+  `MAX_LENGTH_OF_UNIQUE_ID_IN_REQUEST` (6) bytes of the hardware unique id, the follow up of
+  rule D and the allocation of rule E, which installs the ID and ends the state machine. The
+  requests go out through `dronecan_broadcast_anonymous()`, the only transfer an addressless
+  node may send: tail array form, so 1 + 6 bytes at most, i.e. one classic frame. The timing
+  constants are the ones the DSDL defines, pulled from the generated header. The allocated ID
+  lives in RAM only: the node needs an allocator after every reboot and stays silent without
+  one, because persisting the ID would have to go into the flash params area
+  (`dronecan_flash_layout.h`), which no firmware implements yet.
 - **CAN FD is a runtime switch.** `dronecan_set_canfd(bool)` affects transfers the
   node initiates (broadcasts, requests). Responses mirror the transport of the
   incoming request, so a classic-only requester always gets classic frames.

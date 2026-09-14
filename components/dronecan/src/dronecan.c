@@ -2,8 +2,13 @@
 
 #include <string.h>
 
+#include <uavcan.protocol.dynamic_node_id.Allocation.h>
+
 #include "dronecan_handlers.h"
 #include "msgs/msg_node_status.h"
+#if DRONECAN_DNA
+#include "msgs/msg_dynamic_node_id_allocation.h"
+#endif
 
 static CanardInstance s_canard;
 static const DroneCanPort *s_port;
@@ -92,10 +97,16 @@ static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, ui
 
     /* An anonymous node owns no address: unicast traffic never reaches it (libcanard drops
      * it as WRONG_ADDRESS) and every broadcast is refused here, so no handler runs and no
-     * response is built. When the allocator is implemented, its Allocate transfer has to be
-     * accepted above this check - it is the one transfer an anonymous node must receive. */
+     * response is built. The one exception is the allocator's Allocation transfer, which is
+     * addressed to nobody and is the only way an anonymous node can learn its ID. */
     if (canardGetLocalNodeID(ins) == CANARD_BROADCAST_NODE_ID)
     {
+        if ((transfer_type == CanardTransferTypeBroadcast) &&
+            (data_type_id == UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID))
+        {
+            *out_signature = UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_SIGNATURE;
+            return true;
+        }
         return false;
     }
 
@@ -159,17 +170,19 @@ void dronecan_init(const DroneCanPort *port)
     s_task_count = 1U;
 
     canardInit(&s_canard, s_pool, sizeof(s_pool), on_reception, should_accept, NULL);
-    /* 0 leaves the node anonymous, as libcanard initializes it: 0 cannot be assigned, so
-     * that ID has to come from the allocator via dronecan_set_node_id(). */
-    if (DRONECAN_NODE_ID != CANARD_BROADCAST_NODE_ID)
-    {
-        canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
-    }
 
     if (s_port != NULL && s_port->init != NULL)
     {
         s_port->init();
     }
+
+    /* Compile time: an unset node ID starts anonymous, the way libcanard initializes the
+     * instance, and the allocatee asks the allocator for one; a fixed ID is installed here. */
+#if DRONECAN_DNA
+    dronecan_dna_init();
+#else
+    canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
+#endif
 }
 
 void dronecan_spin_once(void)
@@ -190,6 +203,12 @@ void dronecan_spin_once(void)
             s_stats.transport_errors++;
         }
     }
+
+    /* After the received frames, so a just granted allocation is visible to both the request
+     * timer and the periodic schedule below. */
+#if DRONECAN_DNA
+    dronecan_dna_spin();
+#endif
 
     /* No periodic message is published before the node owns an address, and the schedule is
      * only advanced once it does, so the first heartbeat is not delayed by the time spent
@@ -335,6 +354,21 @@ bool dronecan_canfd_enabled(void)
     return s_canfd;
 }
 
+/* Shared tail of both broadcast paths: queue the transfer and count the outcome. */
+static int16_t broadcast_enqueue(CanardTxTransfer *transfer)
+{
+    const int16_t result = canardBroadcastObj(&s_canard, transfer);
+    if (result > 0)
+    {
+        s_stats.transfers_tx++;
+    }
+    else if (is_transport_error(result))
+    {
+        s_stats.transport_errors++;
+    }
+    return result;
+}
+
 int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t priority,
                            uint8_t *inout_transfer_id, const void *payload, uint16_t payload_len)
 {
@@ -365,16 +399,29 @@ int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t pr
     transfer.tao = !s_canfd;
 #endif
 
-    const int16_t result = canardBroadcastObj(&s_canard, &transfer);
-    if (result > 0)
-    {
-        s_stats.transfers_tx++;
-    }
-    else if (is_transport_error(result))
-    {
-        s_stats.transport_errors++;
-    }
-    return result;
+    return broadcast_enqueue(&transfer);
+}
+
+/* The allocator channel: the one transfer an addressless node may send. Classic single frame
+ * by construction, so libcanard refuses a payload longer than 7 bytes. */
+int16_t dronecan_broadcast_anonymous(uint64_t signature, uint16_t data_type_id, uint8_t priority,
+                                     uint8_t *inout_transfer_id, const void *payload,
+                                     uint16_t payload_len)
+{
+    CanardTxTransfer transfer;
+    canardInitTxTransfer(&transfer);
+    transfer.transfer_type = CanardTransferTypeBroadcast;
+    transfer.data_type_signature = signature;
+    transfer.data_type_id = data_type_id;
+    transfer.inout_transfer_id = inout_transfer_id;
+    transfer.priority = priority;
+    transfer.payload = (const uint8_t *)payload;
+    transfer.payload_len = payload_len;
+#if CANARD_ENABLE_DEADLINE
+    transfer.deadline_usec = dronecan_micros() + DRONECAN_TX_DEADLINE_US;
+#endif
+
+    return broadcast_enqueue(&transfer);
 }
 
 int16_t dronecan_respond(CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,

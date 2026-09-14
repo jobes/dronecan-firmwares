@@ -89,6 +89,10 @@
 #error "DRONECAN_NODE_ID must be 0 (unset, DNA) or in range 1..127"
 #endif
 
+/* Derived from the node id, not overridable on its own: an unset ID starts the node anonymous
+ * and makes it an allocatee, which is also what compiles the DNA client in. */
+#define DRONECAN_DNA (DRONECAN_NODE_ID == 0)
+
 #if DRONECAN_RX_RING_FRAMES < 2 || (DRONECAN_RX_RING_FRAMES & (DRONECAN_RX_RING_FRAMES - 1)) != 0
 #error "DRONECAN_RX_RING_FRAMES must be a power of two >= 2"
 #endif

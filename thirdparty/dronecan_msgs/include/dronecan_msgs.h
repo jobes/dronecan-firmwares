@@ -8,3 +8,4 @@
 #include "uavcan.protocol.NodeStatus.h"
 #include "uavcan.protocol.RestartNode.h"
 #include "uavcan.protocol.SoftwareVersion.h"
+#include "uavcan.protocol.dynamic_node_id.Allocation.h"

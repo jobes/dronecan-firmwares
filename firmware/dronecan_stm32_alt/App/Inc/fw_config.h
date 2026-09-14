@@ -4,8 +4,10 @@
  * DRONECAN_CONFIG_HEADER. dronecan-node/include/dronecan_config.h lists every overridable
  * value with its default; only what differs belongs here. */
 
+/* 0 = unset: the node starts anonymous, asks the DNA allocator for an ID and transmits
+ * nothing before it gets one. */
 #ifndef DRONECAN_NODE_ID
-#define DRONECAN_NODE_ID 43
+#define DRONECAN_NODE_ID 0
 #endif
 
 #ifndef DRONECAN_NODE_NAME
