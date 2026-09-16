@@ -55,7 +55,7 @@ target_include_directories(dronecan_test PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 target_link_libraries(dronecan_test PUBLIC canard_host dronecan_msgs_host)
 
-foreach(test_name dispatch heartbeat services flash_layout iwdg extensions)
+foreach(test_name dispatch heartbeat services flash_layout iwdg extensions params param_store)
     add_executable(test_${test_name} test_${test_name}.c)
     target_link_libraries(test_${test_name} PRIVATE dronecan_test)
     add_test(NAME ${test_name} COMMAND test_${test_name})

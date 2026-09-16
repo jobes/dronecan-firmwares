@@ -22,10 +22,28 @@ if(DRONECAN_CONFIG_HEADER)
         "DRONECAN_CONFIG_HEADER=\"${DRONECAN_CONFIG_HEADER}\"")
 endif()
 
+# Geometry of the parameter area (page size, program unit, address), defaulting to the STM32G0B1
+# map in include/dronecan_flash_layout.h. Another platform points this at its own file; the
+# macros the store needs are checked in dronecan_param_store.h.
+if(DRONECAN_FLASH_LAYOUT_HEADER)
+    target_compile_definitions(dronecan_core PUBLIC
+        "DRONECAN_FLASH_LAYOUT_HEADER=\"${DRONECAN_FLASH_LAYOUT_HEADER}\"")
+endif()
+
 # MCU port, one target per platform so adding a board does not touch the core. Built only
 # when the host provides the HAL target, so a non STM32 host just gets the core.
+#
+# Another platform adds its target here the same way, guarded by a marker target its SDK
+# provides (`idf::esp_partition` for an ESP-IDF build), and the firmware links that target
+# instead of dronecan_port_stm32:
+#   add_library(dronecan_port_esp32 STATIC port/dronecan_port_esp32_twai.c
+#                                               port/dronecan_port_esp32_flash.c)
+#   target_include_directories(dronecan_port_esp32 PUBLIC port)
+#   target_link_libraries(dronecan_port_esp32 PUBLIC dronecan_core idf::esp_partition)
 if(TARGET stm32cubemx)
-    add_library(dronecan_port_stm32 STATIC port/dronecan_port_stm32_fdcan.c)
+    add_library(dronecan_port_stm32 STATIC
+        port/dronecan_port_stm32_fdcan.c
+        port/dronecan_port_stm32_flash.c)
     target_include_directories(dronecan_port_stm32 PUBLIC port)
     target_link_libraries(dronecan_port_stm32 PUBLIC dronecan_core stm32cubemx)
 endif()

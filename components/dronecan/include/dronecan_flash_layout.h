@@ -20,11 +20,16 @@
  *   0x08020000  slot B   112 KB    pages 64..119   image slot in bank 1
  *   0x0803C000  config    16 KB    pages 120..127  parameters, one shared copy
  *
+ * The firmware image must not be linked over the config area: the board linker script
+ * (board/stm32g0b1/STM32G0B1xx_FLASH.ld) gives the image 240 KB for that reason.
+ *
  * Each slot starts at a bank base and never crosses one, so the running slot can always
  * program the other bank. Slots are equal, so an image that fits A fits B.
  *
- * Config is 8 pages used as a ring of 4 KB records (A/B plus history): flash endures ~10k
- * cycles per page, so records instead of a single page buy roughly 40k config writes.
+ * Config is 8 pages used as a ring of one record per page (dronecan_param_store.h): a save
+ * erases the page the next sequence number maps to and programs there, so the record in force
+ * survives the erase of its successor. Each save costs one page erase, and the eight pages
+ * share the wear a single page would take alone.
  */
 
 #define DRONECAN_FLASH_BASE 0x08000000UL

@@ -39,9 +39,9 @@ static void test_firmware_timeout_is_exact(void)
 {
     const DroneCanIwdgTiming timing = dronecan_iwdg_timing(DRONECAN_WATCHDOG_TIMEOUT_MS);
 
-    TEST_ASSERT_EQUAL_UINT8(3U, timing.prescaler); /* divider 32 */
+    TEST_ASSERT_EQUAL_UINT8(0U, timing.prescaler); /* divider 4, the shortest step */
     TEST_ASSERT_EQUAL_UINT16(3999U, timing.reload);
-    TEST_ASSERT_EQUAL_UINT32(4000000U, period_us(&timing));
+    TEST_ASSERT_EQUAL_UINT32(500000U, period_us(&timing));
 }
 
 static void test_divider_steps(void)

@@ -9,3 +9,8 @@
 #include "uavcan.protocol.RestartNode.h"
 #include "uavcan.protocol.SoftwareVersion.h"
 #include "uavcan.protocol.dynamic_node_id.Allocation.h"
+#include "uavcan.protocol.param.Empty.h"
+#include "uavcan.protocol.param.ExecuteOpcode.h"
+#include "uavcan.protocol.param.GetSet.h"
+#include "uavcan.protocol.param.NumericValue.h"
+#include "uavcan.protocol.param.Value.h"

@@ -38,13 +38,15 @@
 #define DRONECAN_RX_RING_FRAMES 32
 #endif
 
-/* Watchdog reload period. Must cover the longest legitimate stall of the main loop
- * (flash erase/program, blocking sensor transfers) with margin to spare: a 64 KB bank
- * erase is ~1.7 s, which 2 s would only cover until the LSI spread is taken into account.
- * 4000 ms is 4000 ticks at divider 32, an exact step of the IWDG divider chain, and far
- * below the 32768 ms the 12 bit reload can reach. */
+/* Watchdog reload period. Must cover the longest legitimate stall of the main loop with
+ * margin to spare, and nothing in the firmware stalls today: a dronecan_spin_once() pass is
+ * burst limited, the periodic tasks only publish and no driver blocks (the sensor reads are
+ * stubs, nothing erases flash), so a few milliseconds is the worst case. 500 ms is 4000
+ * ticks at divider 4, the shortest step of the IWDG divider chain, and far below the
+ * 32768 ms the 12 bit reload can reach. Raise it before adding blocking work: a 64 KB bank
+ * erase is ~1.7 s, which is what the previous 4000 ms was sized for. */
 #ifndef DRONECAN_WATCHDOG_TIMEOUT_MS
-#define DRONECAN_WATCHDOG_TIMEOUT_MS 4000
+#define DRONECAN_WATCHDOG_TIMEOUT_MS 500
 #endif
 
 /* Microseconds. Spec 4.1 (Timing) recommends aborting a transfer that cannot complete
@@ -74,6 +76,13 @@
  * NodeStatus publish, so this is the number of extra tasks. 16 B of RAM per slot. */
 #ifndef DRONECAN_MAX_APP_TASKS
 #define DRONECAN_MAX_APP_TASKS 4
+#endif
+
+/* uavcan.protocol.param.GetSet and ExecuteOpcode over the firmware's table
+ * (dronecan_params.h). Off keeps both services, their codecs and the registry out of the
+ * image; the node then answers neither service. */
+#ifndef DRONECAN_PARAMS
+#define DRONECAN_PARAMS 1
 #endif
 
 /* Runtime switch, see dronecan_set_canfd(). It cannot turn on what the build has

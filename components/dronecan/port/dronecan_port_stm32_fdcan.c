@@ -307,15 +307,13 @@ static void port_get_unique_id(uint8_t out[16])
  * LSI cannot hang us; ~50 ms at the 16 MHz HSI the core still runs on here. */
 #define IWDG_UPDATE_GUARD 200000U
 
-/* Order per RM0444, same as ST HAL_IWDG_Init() and Zephyr wdt_iwdg_stm32: the enable key
- * comes FIRST. PR/RLR written before it are dropped (the update flags never assert, so
- * the wait below cannot notice) and the counter would silently run on the reset values,
- * divider 4 with reload 0xFFF, i.e. 512 ms instead of the requested period. */
-static void iwdg_start(uint32_t timeout_ms)
+/* Arms a running counter, or re-arms one that already runs with another period: the unlock
+ * key, PR/RLR, the flag wait and the reload. The enable key is what starts the watchdog and
+ * must have been written once before (iwdg_start()), writing it again is not needed. */
+static void iwdg_program(uint32_t timeout_ms)
 {
     const DroneCanIwdgTiming timing = dronecan_iwdg_timing(timeout_ms);
 
-    IWDG->KR = IWDG_KEY_ENABLE;
     IWDG->KR = IWDG_KEY_WRITE_ACCESS_ENABLE;
     IWDG->PR = timing.prescaler;
     IWDG->RLR = timing.reload;
@@ -324,7 +322,7 @@ static void iwdg_start(uint32_t timeout_ms)
     {
     }
 
-    /* Reload last, so the full period starts here and not at the enable key. */
+    /* Reload last, so the full period starts here and not at the key write. */
     IWDG->KR = IWDG_KEY_RELOAD;
 
     /* The wait above proves nothing about the writes (it also exits immediately if they
@@ -336,6 +334,23 @@ static void iwdg_start(uint32_t timeout_ms)
         s_failed_line = (uint16_t)__LINE__;
         dronecan_node_status_set_health(DRONECAN_HEALTH_CRITICAL);
     }
+}
+
+/* Order per RM0444, same as ST HAL_IWDG_Init() and Zephyr wdt_iwdg_stm32: the enable key
+ * comes FIRST. PR/RLR written before it are dropped (the update flags never assert, so
+ * the wait inside iwdg_program() cannot notice) and the counter would silently run on the
+ * reset values, divider 4 with reload 0xFFF, i.e. 512 ms instead of the requested period. */
+static void iwdg_start(uint32_t timeout_ms)
+{
+    IWDG->KR = IWDG_KEY_ENABLE;
+    iwdg_program(timeout_ms);
+}
+
+void dronecan_iwdg_rearm_ms(uint32_t timeout_ms)
+{
+    /* Only asked for after the watchdog was started (the flash store, around a blocking
+     * erase), so the counter is running and re-arming is enough. */
+    iwdg_program(timeout_ms);
 }
 
 /* Once started the IWDG can only be stopped by a power-on reset, so a warm reboot

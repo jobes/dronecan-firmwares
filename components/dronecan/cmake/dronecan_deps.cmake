@@ -50,4 +50,6 @@ set(DRONECAN_CORE_MESSAGES
     uavcan.protocol.RestartNode
     uavcan.protocol.GetTransportStats
     uavcan.protocol.dynamic_node_id.Allocation
+    uavcan.protocol.param.GetSet
+    uavcan.protocol.param.ExecuteOpcode
 )

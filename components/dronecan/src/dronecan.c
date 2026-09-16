@@ -57,6 +57,25 @@ bool dronecan_add_task(uint32_t period_us, void (*run)(void))
     return true;
 }
 
+bool dronecan_set_task_period(void (*run)(void), uint32_t period_us)
+{
+    if ((run == NULL) || (period_us == 0U))
+    {
+        return false;
+    }
+    for (uint32_t i = 0U; i < s_task_count; i++)
+    {
+        if (s_tasks[i].run == run)
+        {
+            /* Restart the interval from now, so a shortened period cannot fire late. */
+            s_tasks[i].period_us = period_us;
+            s_tasks[i].next_us = dronecan_micros() + period_us;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool rx_pop(CanardCANFrame *out)
 {
     if (s_rx_head == s_rx_tail)

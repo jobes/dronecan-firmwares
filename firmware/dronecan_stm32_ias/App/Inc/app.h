@@ -13,3 +13,7 @@ void app_init(void);
 
 /* One main loop pass. */
 void app_spin(void);
+
+/* Sensor data rate. app_init() registers the publisher with it and it is also the default of
+ * the publish_period_ms parameter, so both start out agreeing. */
+#define APP_AIRSPEED_PERIOD_US 50000U

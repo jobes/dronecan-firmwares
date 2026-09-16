@@ -1,13 +1,23 @@
 #include "dronecan_handlers.h"
 
+/* First: the firmware's DRONECAN_CONFIG_HEADER decides what the #if below see. */
+#include "dronecan_config.h"
+
 #include <uavcan.protocol.GetNodeInfo_req.h>
 #include <uavcan.protocol.GetTransportStats_req.h>
 #include <uavcan.protocol.RestartNode_req.h>
+#if DRONECAN_PARAMS
+#include <uavcan.protocol.param.ExecuteOpcode_req.h>
+#include <uavcan.protocol.param.GetSet_req.h>
+#endif
 
-#include "dronecan_config.h"
 #include "msgs/msg_get_node_info.h"
 #include "msgs/msg_get_transport_stats.h"
 #include "msgs/msg_restart_node.h"
+#if DRONECAN_PARAMS
+#include "msgs/msg_param_execute_opcode.h"
+#include "msgs/msg_param_getset.h"
+#endif
 #if DRONECAN_DNA
 #include <uavcan.protocol.dynamic_node_id.Allocation.h>
 
@@ -61,6 +71,21 @@ const DroneCanHandlerEntry *dronecan_handler_lookup(CanardTransferType transfer_
             UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_SIGNATURE, dronecan_restart_node_on_request};
         return &s_entry;
     }
+#if DRONECAN_PARAMS
+    case DRONECAN_KEY(CanardTransferTypeRequest, UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_ID):
+    {
+        static const DroneCanHandlerEntry s_entry = {UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_SIGNATURE,
+                                                     dronecan_param_getset_on_request};
+        return &s_entry;
+    }
+    case DRONECAN_KEY(CanardTransferTypeRequest, UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_ID):
+    {
+        static const DroneCanHandlerEntry s_entry = {
+            UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_SIGNATURE,
+            dronecan_param_execute_opcode_on_request};
+        return &s_entry;
+    }
+#endif
 #if DRONECAN_DNA
     /* The allocator's answer, the only broadcast an anonymous node takes. */
     case DRONECAN_KEY(CanardTransferTypeBroadcast, UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID):

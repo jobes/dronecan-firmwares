@@ -56,6 +56,10 @@ void dronecan_spin_once(void);
  * full (DRONECAN_MAX_APP_TASKS). Call it after dronecan_init(), which resets the table. */
 bool dronecan_add_task(uint32_t period_us, void (*run)(void));
 
+/* Changes the period of a task registered with dronecan_add_task(). Returns false when no
+ * task runs that function. The next run is one new period away. */
+bool dronecan_set_task_period(void (*run)(void), uint32_t period_us);
+
 /* ISR safe. Returns false if the frame was dropped (ring buffer full). */
 bool dronecan_rx_push_from_isr(const CanardCANFrame *frame);
 

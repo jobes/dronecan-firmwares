@@ -120,7 +120,10 @@ void tearDown(void)
 void fake_port_reset(void)
 {
     memset(&s_bus, 0, sizeof(s_bus));
-    s_time_us = 0;
+    /* Deliberately not zero: libcanard reads a zero timestamp as "this receive state was
+     * never used", so it tears a multi frame transfer down again when its first frame is
+     * handled at exactly micros() == 0. */
+    s_time_us = 1000U;
     s_force_tx = false;
     s_forced_result = DRONECAN_TX_OK;
     s_completed = 0U;

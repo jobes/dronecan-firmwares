@@ -56,7 +56,10 @@ ENTRY(Reset_Handler)
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 144K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 256K
+/* 240K, not the full 256K: the last 16K (0x0803C000) are the parameter area, which the
+ * firmware erases and programs at runtime (components/dronecan/include/dronecan_flash_layout.h).
+ * Reserving them here is what keeps the image from ever being linked on top of them. */
+FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 240K
 }
 
 /* Highest address of the user mode stack */

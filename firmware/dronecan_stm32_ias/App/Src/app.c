@@ -1,12 +1,10 @@
 #include "app.h"
 
+#include "app_params.h"
 #include "dronecan.h"
 #include "dronecan_port_stm32_fdcan.h"
 #include "msg_indicated_airspeed.h"
 #include "msgs/msg_node_status.h"
-
-/* Sensor data rate. The watchdog timeout covers the worst case stall, not this period. */
-#define APP_AIRSPEED_PERIOD_US 50000U
 
 void app_init_early(void)
 {
@@ -15,9 +13,12 @@ void app_init_early(void)
 
 void app_init(void)
 {
+    app_params_install();
     dronecan_init(&dronecan_port_stm32_fdcan);
+    /* Before the task exists, so a restored period is what the schedule starts with. */
+    app_params_load();
 
-    if (!dronecan_add_task(APP_AIRSPEED_PERIOD_US, msg_indicated_airspeed_publish))
+    if (!dronecan_add_task(app_params_publish_period_us(), msg_indicated_airspeed_publish))
     {
         /* No slot left, the node would silently stop publishing airspeed. */
         dronecan_node_status_set_health(DRONECAN_HEALTH_CRITICAL);

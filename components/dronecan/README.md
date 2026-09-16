@@ -13,13 +13,20 @@ code. See `../../README.md` for the repository layout.
 | `include/dronecan_config.h`        | Defaults only; a firmware overrides them via `DRONECAN_CONFIG_HEADER`              |
 | `include/dronecan_port.h`          | The only hardware contract: init, tx, tx completions, micros, reset, uid, watchdog |
 | `include/dronecan_handlers.h`      | Handler registry types                                                             |
+| `include/dronecan_params.h`        | The firmware's parameter table, see Parameters                                     |
+| `include/dronecan_flash_layout.h`  | Flash map of the STM32G0B1: OTA slots and the parameter area, the layout default   |
+| `include/dronecan_param_store.h`   | Record layout, ring order and the medium contract, HAL free                        |
 | `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart                           |
 | `src/dronecan_handlers.c`          | The core support matrix plus the per firmware fallback hook                        |
+| `src/dronecan_params.c`            | Parameter lookup, range checks, defaults, the persistent blob                      |
+| `src/dronecan_param_store.c`       | Record framing, CRC, the ring and the medium calls                                 |
 | `src/msgs/msg_*.c`                 | One module per message (state + publish + on_request)                              |
 | `cmake/dronecan_deps.cmake`        | Builds `canard` + `dronecan_msgs`, owns the ABI relevant libcanard options         |
 | `cmake/dronecan_regen.cmake`       | Opt-in `dronecan_regen` target, driven by the firmware's message whitelist         |
 | `port/dronecan_port_stm32_fdcan.c` | The only file touching the HAL (FDCAN1 + IRQ + IWDG)                               |
 | `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                                |
+| `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium                                   |
+| `port/dronecan_port_stm32_flash.c` | The flash medium of the parameter store, see Parameters in flash                   |
 | `tests/`                           | Host tests (Unity + fake port + in-memory bus)                                     |
 
 The core is HAL free so it can be compiled and tested on the host.
@@ -45,12 +52,192 @@ it. Unused messages cost no flash - `dronecan_msgs` is a static library, one obj
 
 ## Extension points
 
-Both are firmware side; the core only calls them.
+All of them are firmware side; the core only calls them.
 
 - `dronecan_set_app_handler_lookup(lookup)` - messages the core does not handle. Consulted
   only on a core miss, so the standard messages keep their jump table.
 - `dronecan_add_task(period_us, run)` - periodic work such as a sensor read plus publish, up
   to `DRONECAN_MAX_APP_TASKS` tasks. `dronecan_init()` resets the table, so register after it.
+  `dronecan_set_task_period(run, period_us)` retunes a registered task, which is what the
+  `publish_period_ms` parameter below does.
+- `dronecan_params_install(table, count)` - the parameters the node answers for, see below.
+
+## Parameters
+
+`uavcan.protocol.param.GetSet` (the firmware's table) and `uavcan.protocol.param.ExecuteOpcode`
+(SAVE, ERASE) are served by the core; the firmware declares a static `DroneCanParamDescriptor`
+table and installs it before `dronecan_init()` (`firmware/dronecan_stm32_ias/App/Src/app_params.c`).
+A descriptor holds the name, the type (real, int, bool or string, the union `param.Value`
+defines), the flags, the default/min/max, a pointer to the firmware's own variable and an
+optional `on_change` hook. Reads and writes go straight to that variable, so a parameter is
+the firmware's configuration, not a copy of it.
+
+- **Name, then index.** A non empty `name` selects the parameter. An empty one falls back to
+  `index`, which the DSDL restricts to enumeration: an indexed request is always answered with
+  the current value and never writes.
+- **Unknown is an answer, not an error.** An unknown name, an index past the table or an
+  uninstalled table (count 0) answer with an empty name and an empty value, which is how the
+  DSDL spells "no such parameter".
+- **A refused write is visible.** Out of range, read only, a string longer than
+  `string_capacity` or a value of a type the parameter does not declare: the write is dropped
+  and the response still carries the value in force, which is what the client needs to see.
+- **`on_change` runs after a successful write**, and also for each parameter an ERASE resets,
+  which is what makes e.g. a runtime CAN FD switch take effect immediately.
+- **SAVE is honest about persistence.** `dronecan_params_set_store()` registers the backend;
+  without one the parameters are volatile and SAVE answers `ok = false`, so a client learns it
+  rather than believing a write survived a reboot. ERASE resets every parameter to its default
+  and answers `ok = true` either way. The STM32 medium implements the backend over the reserved
+  parameters area, see below.
+- **The responses mirror the transport**, like every other answer: `transfer->tao` decides
+  whether the trailing name carries its length prefix, so a classic requester and an FD one
+  both get a well formed answer. An FD answer leaves `canard` to pad the frame to a valid FD
+  length, which is why a decoder must tolerate trailing padding on a non TAO payload.
+- **`DRONECAN_PARAMS` (default 1)** compiles the two services, their codecs and the registry
+  out. The firmware side of the gate is `app_params_install()`; the two air data firmwares
+  cost about 5.5 KB of flash and 1 KB of RAM with two parameters, and nothing at all without
+  them.
+
+### Conformance
+
+Point by point against `thirdparty/DSDL/uavcan/protocol/param/*` and the reference parameter
+server that ships with libcanard (`thirdparty/libcanard/examples/ServoNode/servo_node.c`, the
+same code in BatteryNode, ESCNode and RangeFinder):
+
+- **Service ids and signatures** come from the generated headers, i.e. from the DSDL:
+  `param.GetSet` 11 and `param.ExecuteOpcode` 10, request and response sharing the signature.
+  The wire form itself is pinned byte for byte by vectors produced with the reference `dronecan`
+  python library (`tests/test_params.c`), in both directions and over a real bus.
+- **Name is preferred over index**, and index access is enumeration only: a value sent with an
+  index and an empty name is not applied, the answer carries the value in force. That is what
+  the reference server does too (`p != NULL && req.name.len != 0 && ...`), and why the table
+  order is a stable, documented ordering (the DSDL requires one for index access to work).
+- **The answer carries the value in force**, which is how a client learns that its write was
+  refused: the DSDL asks for "the actual parameter value after the set request was executed".
+  A refused value is never silently accepted, and a set of a type the parameter does not declare
+  is refused instead of reinterpreted (the reference reads the field the _parameter's_ type
+  implies, which turns a client type error into a garbage write).
+- **An unknown name or an index past the table answer with an empty name and an empty value**,
+  the DSDL's way of saying "no such parameter".
+- **`default_value`, `min_value` and `max_value` are optional** and are reported when the
+  descriptor declares them; min/max stay empty for bool and string parameters, as the DSDL
+  requires, and the reference example does not implement them at all.
+- **`ExecuteOpcode` acts on the opcode.** `argument` is reserved for opcodes that do not exist
+  yet, so a non zero one does not fail a defined opcode, and the response always carries zero
+  (the DSDL wants zero when `ok` is true, and no error code is defined for the false case).
+  An unknown opcode answers `ok = false` instead of claiming success, and so does SAVE when no
+  store is registered: the DSDL defines `ok` as "the operation has been performed successfully",
+  and a node without storage has not performed it (the reference example answers true there,
+  with an empty save body).
+- **`ERASE` clears the store and puts the defaults back**, taking effect immediately rather than
+  after a reboot (the DSDL allows both).
+- **The transient model is the DSDL's first option**: "implementors may choose to make parameter
+  set operations be immediately persistent, or can choose to make them temporary, requiring a
+  ExecuteOpcode with OPCODE_SAVE". SAVE persists the whole table, not just what changed, so a
+  configuration written by an older firmware version is complete after one SAVE.
+
+## Parameters in flash
+
+The store is the core's (`src/dronecan_param_store.c`): the record, the CRC, the ring order and
+the calls into the hardware are platform independent, and a platform only supplies the medium
+(`DroneCanParamMedium`, `include/dronecan_param_store.h`). The STM32 medium is
+`port/dronecan_port_stm32_flash.c`, HAL flash for the reserved parameters area (16 KB at
+`0x0803C000`, `include/dronecan_flash_layout.h`). The firmware attaches the medium and
+registers the store before `dronecan_init()`, and restores right after:
+
+```c
+app_params_install();   /* the table, the medium and the store */
+dronecan_init(&port);
+app_params_load();      /* the values that were saved last */
+```
+
+The restore has to happen after `dronecan_init()`: a restored value runs its `on_change()`, and
+those callbacks touch state that init resets (the CAN FD flag) or that has to exist already (the
+task table), so restoring earlier would silently lose them. The application then registers its
+publisher with `app_params_publish_period_us()`, i.e. with the restored period.
+
+- **One record per page, eight of them, written as a ring** (`include/dronecan_param_store.h`
+  has the layout: magic, sequence, length, CRC-16 over sequence/length/payload, then the
+  payload). A save erases the page the next sequence maps to and programs the record there, so
+  the record in force is intact until its successor is complete, and a power loss costs the
+  newest change instead of the whole configuration. The previous record is also the fallback
+  when the newest page turns out damaged, and an erased page simply fails the magic check: no
+  state machine, no "first boot" special case, the firmware's initialized values are the
+  defaults.
+- **Reading is a memory read.** The STM32 pages are memory mapped, so its medium parses them
+  in place and `load()` needs no RAM buffer; only the write path has one (the serialized blob
+  and the framed record, ~520 B of `.bss` in the core).
+- **The ring is host tested.** `tests/test_param_store.c` runs save, load, erase, the fallback
+  after a damaged slot and a save interrupted between erase and program over an in-memory
+  medium, i.e. the same calls a real medium gets. Only the medium itself needs a hardware check.
+- **The payload is name keyed**, so a table may gain, lose or reorder parameters between
+  firmware versions: entries this firmware does not know, entries whose type changed and
+  strings that no longer fit are skipped, and the rest still applies. A structurally broken
+  blob (wrong format byte, truncation, a trailing byte, an entry that cannot be stepped over)
+  is refused as a whole, before anything is written to RAM.
+- **A refused value is not a refused blob.** Values are applied through the setters, so a
+  stored value outside a range this firmware narrowed stays at its default instead of
+  invalidating the rest of the configuration.
+- **Write wear.** Each save erases exactly one 2 KB page and moves to the next one, so a
+  configuration lifetime spreads over all eight pages instead of hammering one.
+- **The watchdog is widened for the operation.** A page erase blocks the main loop in
+  `HAL_FLASHEx_Erase()`, which never kicks it, so the medium arms 4 s before the erase
+  (`dronecan_iwdg_rearm_ms()`, called from its `begin`/`end` hooks) and the configured period
+  again afterwards. ERASE wipes all
+  eight pages, i.e. it is the longest operation at roughly a third of a second. The window in
+  which a hung node takes longer to reset is bounded by the operation itself, and the
+  watchdog has to be running already, which is why the firmware arms it in `app_init_early()`.
+- **The page number follows the option bytes.** The HAL takes a bank relative page in dual
+  bank mode and an absolute one otherwise (RM0444 PNB/BKER), and the store picks accordingly
+  from `FLASH_OPTR`. The parameters live in the second half of the array either way, so the
+  same address works on a chip that was never switched to dual bank mode.
+- **The blob has a size limit**: `DRONECAN_PARAM_BLOB_MAX` (256 B) holds the name, the type and
+  the value of every parameter, which is a lot of room for a sensor node and enough for the two
+  air data tables. A firmware with a much larger table raises it; the record still has to fit
+  one page, which the static assert in the store checks. A blob that does not fit makes SAVE
+  answer `ok = false` instead of writing half of the configuration.
+- **The area is reserved at link time too**: `board/stm32g0b1/STM32G0B1xx_FLASH.ld` gives the
+  image 240 KB instead of the full 256 KB, so it can never be linked on top of the parameters.
+
+## Porting to another MCU
+
+The core is HAL free, so the protocol side comes along unchanged: GetSet, ExecuteOpcode, the
+table, the setters, the blob and the whole record ring. A new platform fills two contracts, both
+plain function pointer structs:
+
+- **`DroneCanPort`** (`include/dronecan_port.h`) - the transport: init, tx, free running micros,
+  optional reset, unique id, watchdog and TX completion reporting. One file per controller,
+  `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG) is the STM32 one.
+- **`DroneCanParamMedium`** (`include/dronecan_param_store.h`) - the parameter storage: `read`,
+  `erase` and `program` per slot, plus optional `begin`/`end` around an operation, which is where
+  a platform widens its watchdog. `port/dronecan_port_stm32_flash.c` is the example, about a
+  hundred lines and no ring logic in it.
+
+What a port has to do:
+
+1. Set `DRONECAN_FLASH_LAYOUT_HEADER` to a header of its own, defining `DRONECAN_FLASH_PAGE`,
+   `DRONECAN_FLASH_PROGRAM_UNIT`, `DRONECAN_OTA_PARAMS_BASE` and `DRONECAN_OTA_PARAMS_SIZE`
+   (`include/dronecan_flash_layout.h` is the STM32G0B1 default). The store checks them at compile
+   time, so a missing or wrong one is a build error instead of a write to a bad address.
+2. Reserve the area outside the image: a linker script section, or a partition table entry where
+   the platform has one.
+3. Add a `dronecan_port_<platform>` target guarded by a marker target the SDK provides
+   (`components/dronecan/CMakeLists.txt` carries the STM32 and the pattern for a non STM32 host)
+   and link that target instead of `dronecan_port_stm32`.
+4. Attach the medium and register the store next to the parameter table, exactly as the firmwares
+   do in `App/Src/app_params.c` (`dronecan_param_store_attach()` and
+   `dronecan_params_set_store(&dronecan_param_store)`).
+
+Two things no port can avoid:
+
+- **A controller without CAN FD needs `-DDRONECAN_CANFD=OFF`** - `CANARD_ENABLE_CANFD` is ABI
+  relevant, so canard, the generated messages and every application file have to agree, and
+  `DRONECAN_CANFD_DEFAULT` then has to stay 0. Responses still mirror the transport of the
+  request, so a classic node answers a classic requester.
+- **The medium widens the watchdog itself.** A flash operation that blocks longer than the
+  configured period cannot kick it, and only the platform knows its watchdog (`begin`/`end`).
+
+The ring is host tested (`tests/test_param_store.c`), so a new port only has to get `read`,
+`erase` and `program` right - that part needs a hardware check.
 
 ## Build and test
 
@@ -65,7 +252,8 @@ add_subdirectory(${DRONECAN_COMPONENT_DIR} dronecan)
 `dronecan_core` is portable and never links a HAL; `dronecan_port_stm32` is built only when
 the host provides an `stm32cubemx` target (the board layer does). A classic only controller
 needs `-DDRONECAN_CANFD=OFF` (`CANARD_ENABLE_CANFD` is ABI relevant, so the whole build must
-agree).
+agree), and a platform that is not the STM32G0B1 sets `DRONECAN_FLASH_LAYOUT_HEADER` as well -
+see Porting to another MCU.
 
 Host tests, from the repository root - no toolchain and no python needed, the dependency paths
 default to the shared `thirdparty/`:
@@ -106,7 +294,7 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   constants are the ones the DSDL defines, pulled from the generated header. The allocated ID
   lives in RAM only: the node needs an allocator after every reboot and stays silent without
   one, because persisting the ID would have to go into the flash params area
-  (`dronecan_flash_layout.h`), which no firmware implements yet.
+  (`dronecan_flash_layout.h`), which the parameters use but nothing else does yet.
 - **CAN FD is a runtime switch.** `dronecan_set_canfd(bool)` affects transfers the
   node initiates (broadcasts, requests). Responses mirror the transport of the
   incoming request, so a classic-only requester always gets classic frames.
@@ -242,9 +430,13 @@ Limits that must not be misread:
   instead of the requested period. The port reads both registers back and reports health
   CRITICAL with the failing line if they do not match, because the `SR` wait cannot detect
   a dropped write (the update flags never assert).
-- **The period is 4 s** (`DRONECAN_WATCHDOG_TIMEOUT_MS`), an exact divider step, chosen to
-  cover a ~1.7 s bank erase with room for the LSI spread. Detection latency for a hung loop
-  is that 4 s, still short enough for a node that broadcasts NodeStatus once per second.
+- **The period is 500 ms** (`DRONECAN_WATCHDOG_TIMEOUT_MS`), 4000 ticks at the shortest
+  divider step. Nothing blocks for longer than that today: a `dronecan_spin_once()` pass is
+  burst limited and the periodic tasks only publish, so the margin is two orders of
+  magnitude. Detection latency for a hung loop is that 500 ms, and the window between
+  `dronecan_watchdog_start()` and the first kick, where a failed init is supposed to end in
+  a reset loop, is short too. Anything that starts blocking for longer has to raise it: a
+  64 KB bank erase is ~1.7 s, which is what the previous 4 s value was sized for.
 - **The reset cause reaches the bus**, in `NodeStatus.vendor_specific_status_code`:
   bits 15..12 reason, bits 11..0 failing `port_init()` line. 0 = nothing recorded,
   1 = power/brown-out, 2 = NRST pin, 3 = software reset (`RestartNode`, OTA), **4 = IWDG**,
@@ -252,8 +444,9 @@ Limits that must not be misread:
   while the `RCC_CSR` flags are still sticky.
 - **A warm reboot hands a running watchdog to the next image** (only a power-on reset
   clears the IWDG), so a bootloader has to arm and kick a period of its own; it cannot count
-  on the value the application chose. Its 4 s happens to cover a 64 KB bank erase (~1.7 s),
-  but that must not be the bootloader's only margin.
+  on the value the application chose. The application's 500 ms would cut a 64 KB bank erase
+  (~1.7 s) short mid-flight, which is why any blocking operation has to size the timeout
+  rather than inherit it.
 - The watchdog covers hangs, not wrong behaviour. A loop that keeps iterating but stops
   doing useful work (deaf FDCAN, a task that never completes) still kicks it; that class of
   bug has to show up in the stats and deadlines instead.

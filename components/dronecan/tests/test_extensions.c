@@ -5,6 +5,7 @@
 #include "dronecan.h"
 #include "dronecan_handlers.h"
 #include "fake_port.h"
+#include "msgs/msg_node_status.h"
 
 /* The two per firmware extension points: a message table of its own and periodic tasks.
  * A firmware uses them to add e.g. an air data message without touching the component. */
@@ -131,6 +132,31 @@ static void test_init_drops_previous_app_tasks(void)
     TEST_ASSERT_EQUAL_UINT32(0U, s_app_task_runs);
 }
 
+static void test_task_period_can_be_changed(void)
+{
+    setup();
+    TEST_ASSERT_TRUE(dronecan_add_task(APP_TASK_PERIOD_US, app_task));
+    dronecan_spin_once();
+    TEST_ASSERT_EQUAL_UINT32(1U, s_app_task_runs);
+
+    /* An unregistered function has no period to change. */
+    TEST_ASSERT_FALSE(dronecan_set_task_period(app_task, 0U));
+    TEST_ASSERT_TRUE(dronecan_set_task_period(app_task, APP_TASK_PERIOD_US / 2U));
+
+    /* The new period starts now, so a shortened interval cannot fire late. */
+    fake_port_advance(APP_TASK_PERIOD_US / 2U);
+    dronecan_spin_once();
+    TEST_ASSERT_EQUAL_UINT32(2U, s_app_task_runs);
+
+    fake_port_advance(APP_TASK_PERIOD_US / 2U);
+    dronecan_spin_once();
+    TEST_ASSERT_EQUAL_UINT32(3U, s_app_task_runs);
+
+    /* The built in NodeStatus task is addressable too. */
+    TEST_ASSERT_TRUE(
+        dronecan_set_task_period(dronecan_node_status_publish, APP_TASK_PERIOD_US * 4U));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -140,5 +166,6 @@ int main(void)
     RUN_TEST(test_app_task_runs_at_its_period);
     RUN_TEST(test_task_registration_is_validated);
     RUN_TEST(test_init_drops_previous_app_tasks);
+    RUN_TEST(test_task_period_can_be_changed);
     return UNITY_END();
 }

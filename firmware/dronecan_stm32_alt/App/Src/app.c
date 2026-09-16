@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "app_params.h"
 #include "dronecan.h"
 #include "dronecan_port_stm32_fdcan.h"
 #include "msg_static_pressure.h"
@@ -8,9 +9,6 @@
 /* Second firmware on the same board: same shared component, own identity, own message. This
  * one is the static pressure (altitude) half of the air data pair. */
 
-/* Sensor data rate. The watchdog timeout covers the worst case stall, not this period. */
-#define APP_STATIC_PRESSURE_PERIOD_US 50000U
-
 void app_init_early(void)
 {
     dronecan_watchdog_start(&dronecan_port_stm32_fdcan, DRONECAN_WATCHDOG_TIMEOUT_MS);
@@ -18,9 +16,12 @@ void app_init_early(void)
 
 void app_init(void)
 {
+    app_params_install();
     dronecan_init(&dronecan_port_stm32_fdcan);
+    /* Before the task exists, so a restored period is what the schedule starts with. */
+    app_params_load();
 
-    if (!dronecan_add_task(APP_STATIC_PRESSURE_PERIOD_US, msg_static_pressure_publish))
+    if (!dronecan_add_task(app_params_publish_period_us(), msg_static_pressure_publish))
     {
         /* No slot left, the node would silently stop publishing pressure. */
         dronecan_node_status_set_health(DRONECAN_HEALTH_CRITICAL);
