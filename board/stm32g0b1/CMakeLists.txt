@@ -16,6 +16,11 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/cmake/stm32cubemx cmake/stm32cubemx)
 # visible to the target that compiles it.
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${DRONECAN_APP_DIR}/Inc)
 
+# The board's interface to the application: which port and which parameter medium this board has
+# (board/dronecan_board.h). The App sources include it by that name and never mention the MCU,
+# so the same App builds on another board whose CMakeLists exports its own dronecan_board.h.
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/board)
+
 # The linker script is a board property, not a toolchain one.
 target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
     -T${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld)

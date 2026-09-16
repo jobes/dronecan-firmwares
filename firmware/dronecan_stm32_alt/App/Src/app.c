@@ -2,7 +2,7 @@
 
 #include "app_params.h"
 #include "dronecan.h"
-#include "dronecan_port_stm32_fdcan.h"
+#include "dronecan_board.h"
 #include "msg_static_pressure.h"
 #include "msgs/msg_node_status.h"
 
@@ -11,13 +11,13 @@
 
 void app_init_early(void)
 {
-    dronecan_watchdog_start(&dronecan_port_stm32_fdcan, DRONECAN_WATCHDOG_TIMEOUT_MS);
+    dronecan_watchdog_start(&DRONECAN_BOARD_PORT, DRONECAN_WATCHDOG_TIMEOUT_MS);
 }
 
 void app_init(void)
 {
     app_params_install();
-    dronecan_init(&dronecan_port_stm32_fdcan);
+    dronecan_init(&DRONECAN_BOARD_PORT);
     /* Before the task exists, so a restored period is what the schedule starts with. */
     app_params_load();
 

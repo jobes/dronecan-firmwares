@@ -3,8 +3,9 @@
 #include <stdint.h>
 
 /* The parameters this node answers uavcan.protocol.param.GetSet for, and where they are kept.
- * install() before dronecan_init() (it registers the flash store too), load() after it: a
- * restored value runs its on_change, and those need the transport and the task table to exist. */
+ * install() before dronecan_init() (it registers the store and this board's medium), load()
+ * after it: a restored value runs its on_change, and those need the transport and the task
+ * table to exist. */
 void app_params_install(void);
 void app_params_load(void);
 

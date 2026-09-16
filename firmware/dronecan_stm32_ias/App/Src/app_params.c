@@ -6,8 +6,8 @@
 #if DRONECAN_PARAMS
 
 #include "dronecan.h"
+#include "dronecan_board.h"
 #include "dronecan_params.h"
-#include "dronecan_port_stm32_flash.h"
 #include "msg_indicated_airspeed.h"
 
 /* Both parameters take effect at once: canfd switches the transfer format of everything the
@@ -55,9 +55,9 @@ static const DroneCanParamDescriptor s_params[] = {
 
 void app_params_install(void)
 {
-    /* SAVE/ERASE go through the core's store over the reserved flash area; the ring, the
-     * sequence and the CRC live in dronecan_param_store.h, the flash itself in the port. */
-    dronecan_param_store_attach(&dronecan_param_medium_stm32_flash);
+    /* SAVE/ERASE go through the core's store; the ring, the sequence and the CRC live in
+     * dronecan_param_store.h, the medium of this board in dronecan_board.h. */
+    dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM);
     dronecan_params_set_store(&dronecan_param_store);
     dronecan_params_install(s_params, (uint16_t)(sizeof(s_params) / sizeof(s_params[0])));
 }
@@ -76,8 +76,8 @@ uint32_t app_params_publish_period_us(void)
 
 #else
 
-/* Nothing to install and nothing to link: the table, the registry and the flash store stay out
- * of a build without the parameter service. */
+/* Nothing to install and nothing to link: the table, the registry and the parameter store stay
+ * out of a build without the parameter service. */
 void app_params_install(void)
 {
 }

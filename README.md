@@ -6,6 +6,7 @@ each firmware is only its own application.
 ```
 components/dronecan/           DroneCAN node stack: transport, scheduler, handlers, ports, tests
 board/stm32g0b1/               the board: CubeMX output (Core, Drivers, startup), .ld, .ioc
+board/stm32g0b1/board/         the board's interface to the application: dronecan_board.h
 thirdparty/                    libcanard, DSDL, dronecan_dsdlc (submodules) + generated messages
 firmware/dronecan_stm32_ias/   application: indicated airspeed node (CAN FD, node ID 42)
 firmware/dronecan_stm32_alt/   application: static pressure node    (classic CAN, DNA node ID)
@@ -30,6 +31,11 @@ firmware/dronecan_stm32_ias/
 Both publish at 20 Hz via `dronecan_add_task()`; the sensor read itself is the stub in
 `App/Src/msg_*.c`. Transport, watchdog, CAN FD policy and node identity come from the shared
 component, and each firmware only chooses them in `App/Inc/fw_config.h`.
+
+The hardware comes from the board, not from the application: `board/stm32g0b1/board/dronecan_board.h`
+names the CAN port and the parameter medium of this board, so nothing under `App/` mentions the
+MCU and the same application sources build on another board (see
+`components/dronecan/README.md`, Porting to another MCU).
 
 `dronecan_stm32_ias` boots with its ID 42. `dronecan_stm32_alt` leaves `DRONECAN_NODE_ID`
 unset, so it starts anonymous, takes its ID from the DroneCAN dynamic node ID allocator and

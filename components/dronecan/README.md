@@ -223,9 +223,14 @@ What a port has to do:
 3. Add a `dronecan_port_<platform>` target guarded by a marker target the SDK provides
    (`components/dronecan/CMakeLists.txt` carries the STM32 and the pattern for a non STM32 host)
    and link that target instead of `dronecan_port_stm32`.
-4. Attach the medium and register the store next to the parameter table, exactly as the firmwares
-   do in `App/Src/app_params.c` (`dronecan_param_store_attach()` and
-   `dronecan_params_set_store(&dronecan_param_store)`).
+4. Let the board hand the application its hardware. The board exports an include directory with a
+   `dronecan_board.h` that names the port and the medium
+   (`board/stm32g0b1/board/dronecan_board.h` defines `DRONECAN_BOARD_PORT` and
+   `DRONECAN_BOARD_PARAM_MEDIUM`), and the App sources include that header by name and use only
+   the two macros: `dronecan_watchdog_start(&DRONECAN_BOARD_PORT, ...)`,
+   `dronecan_init(&DRONECAN_BOARD_PORT)`, `dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM)`
+   and `dronecan_params_set_store(&dronecan_param_store)`. Nothing under `App/` names the MCU, so
+   the same application builds on another board that exports its own `dronecan_board.h`.
 
 Two things no port can avoid:
 
