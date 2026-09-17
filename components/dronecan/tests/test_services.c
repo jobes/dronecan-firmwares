@@ -10,6 +10,7 @@
 #include <uavcan.protocol.RestartNode_res.h>
 
 #include "dronecan.h"
+#include "dronecan_crc64.h"
 #include "dronecan_unique_id.h"
 #include "fake_port.h"
 
@@ -202,9 +203,42 @@ static void test_get_node_info_classic(void)
     TEST_ASSERT_EQUAL_UINT8(name_len, s_node_info.name.len);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(DRONECAN_NODE_NAME, s_node_info.name.data, name_len);
 
-    const uint8_t expected_flags = UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT;
-    TEST_ASSERT_EQUAL_UINT8(expected_flags,
-                            (uint8_t)(s_node_info.software_version.optional_field_flags & expected_flags));
+    /* Exactly the flags that are justified: the commit is always there, the image CRC only
+     * once the platform provided one. */
+    const uint8_t expected_flags = UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT |
+                                   (dronecan_fw_info_has_image_crc()
+                                        ? UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_IMAGE_CRC
+                                        : 0U);
+    TEST_ASSERT_EQUAL_UINT8(expected_flags, s_node_info.software_version.optional_field_flags);
+}
+
+static void test_get_node_info_reports_the_image_crc(void)
+{
+    const uint64_t crc = 0x0123456789ABCDEFULL;
+    dronecan_fw_info_set_image_crc(crc);
+    TEST_ASSERT_TRUE(dronecan_fw_info_has_image_crc());
+
+    const uint16_t frames = run_get_node_info(false);
+    TEST_ASSERT_TRUE(s_got_node_info);
+    TEST_ASSERT_TRUE(frames > 1U);
+
+    TEST_ASSERT_EQUAL_UINT8(UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT |
+                                UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_IMAGE_CRC,
+                            s_node_info.software_version.optional_field_flags);
+    TEST_ASSERT_EQUAL_UINT64(crc, s_node_info.software_version.image_crc);
+    TEST_ASSERT_EQUAL_UINT32(dronecan_fw_info_vcs_commit(), s_node_info.software_version.vcs_commit);
+}
+
+/* CRC-64-WE, the hash the DSDL recommends for image_crc. The reference values come from
+ * dronecan.dsdl.signature (the DSDL signature hash function). */
+static void test_crc64_we_vectors(void)
+{
+    TEST_ASSERT_EQUAL_UINT64(0x0000000000000000ULL, dronecan_crc64_we("", 0U));
+    TEST_ASSERT_EQUAL_UINT64(0x62EC59E3F1A4F00AULL, dronecan_crc64_we("123456789", 9U));
+    TEST_ASSERT_EQUAL_UINT64(0x9F47997DA3098D77ULL, dronecan_crc64_we("DroneCAN", 8U));
+
+    const uint8_t binary[] = {0x00U, 0x01U, 0x02U, 0x03U};
+    TEST_ASSERT_EQUAL_UINT64(0x2AFCB8E6627F6EDCULL, dronecan_crc64_we(binary, sizeof(binary)));
 }
 
 /* A port with 96 bits of factory entropy completes the 128 bit field with this helper instead
@@ -521,6 +555,8 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_get_node_info_classic);
+    RUN_TEST(test_get_node_info_reports_the_image_crc);
+    RUN_TEST(test_crc64_we_vectors);
     RUN_TEST(test_unique_id_complete_fills_a_short_id);
     RUN_TEST(test_unique_id_complete_is_deterministic_and_follows_the_prefix);
     RUN_TEST(test_unique_id_complete_handles_the_edges);

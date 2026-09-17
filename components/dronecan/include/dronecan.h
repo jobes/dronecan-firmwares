@@ -124,3 +124,10 @@ CanardPoolAllocatorStatistics dronecan_get_pool_stats(void);
 void dronecan_fw_info_unique_id(uint8_t out[16]);
 const char *dronecan_fw_info_name(void);
 uint32_t dronecan_fw_info_vcs_commit(void);
+
+/* The image the node runs, for GetNodeInfo's SoftwareVersion.image_crc. Without a value the
+ * OPTIONAL_FIELD_FLAG_IMAGE_CRC flag stays clear, so a node that cannot hash its own image
+ * does not claim a CRC of zero. */
+void dronecan_fw_info_set_image_crc(uint64_t crc);
+uint64_t dronecan_fw_info_image_crc(void);
+bool dronecan_fw_info_has_image_crc(void);

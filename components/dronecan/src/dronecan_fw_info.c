@@ -5,6 +5,9 @@
 static uint8_t s_unique_id[16];
 static bool s_unique_id_ready;
 
+static uint64_t s_image_crc;
+static bool s_image_crc_set;
+
 void dronecan_fw_info_unique_id(uint8_t out[16])
 {
     if (!s_unique_id_ready)
@@ -33,4 +36,20 @@ uint32_t dronecan_fw_info_vcs_commit(void)
 #else
     return 0U;
 #endif
+}
+
+void dronecan_fw_info_set_image_crc(uint64_t crc)
+{
+    s_image_crc = crc;
+    s_image_crc_set = true;
+}
+
+uint64_t dronecan_fw_info_image_crc(void)
+{
+    return s_image_crc;
+}
+
+bool dronecan_fw_info_has_image_crc(void)
+{
+    return s_image_crc_set;
 }

@@ -4,6 +4,7 @@ set(DRONECAN_CORE_SOURCES
     ${DRONECAN_DIR}/src/dronecan.c
     ${DRONECAN_DIR}/src/dronecan_handlers.c
     ${DRONECAN_DIR}/src/dronecan_fw_info.c
+    ${DRONECAN_DIR}/src/dronecan_crc64.c
     ${DRONECAN_DIR}/src/dronecan_params.c
     ${DRONECAN_DIR}/src/dronecan_param_store.c
     ${DRONECAN_DIR}/src/msgs/msg_node_status.c

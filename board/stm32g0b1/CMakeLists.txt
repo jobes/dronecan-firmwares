@@ -21,6 +21,9 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${DRONECAN_APP_DIR}/Inc
 # so the same App builds on another board whose CMakeLists exports its own dronecan_board.h.
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/board)
 
-# The linker script is a board property, not a toolchain one.
+# The linker script is a board property, not a toolchain one. LINK_DEPENDS makes a relink
+# happen after an edit to it: -T alone leaves ninja unaware of the file.
 target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
     -T${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld)
+set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY
+    LINK_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld)

@@ -167,6 +167,12 @@ SECTIONS
     . = ALIGN(4);
   } >RAM AT> FLASH
 
+  /* The image the node runs, reported to the bus as GetNodeInfo software_version.image_crc:
+   * everything the linker loads into FLASH, i.e. exactly the bytes `objcopy -O binary` writes
+   * (`.data` is the last section loaded there). */
+  _image_start = ORIGIN(FLASH);
+  _image_end = LOADADDR(.data) + SIZEOF(.data);
+
  /* Initialized TLS data section */
   .tdata : ALIGN(4)
   {
@@ -176,6 +182,8 @@ SECTIONS
     PROVIDE(__data_end = .);
     PROVIDE(__tdata_end = .);
   } >RAM AT> FLASH
+
+  ASSERT(SIZEOF(.tdata) == 0, "TLS data loads into FLASH after .data, _image_end must cover it")
 
   PROVIDE( __tdata_start = ADDR(.tdata) );
   PROVIDE( __tdata_size = __tdata_end - __tdata_start );

@@ -13,6 +13,8 @@ void app_init_early(void)
 
 void app_init(void)
 {
+    dronecan_fw_info_set_image_crc(DRONECAN_BOARD_IMAGE_CRC());
+
     app_params_install();
     dronecan_init(&DRONECAN_BOARD_PORT);
     /* Before the task exists, so a restored period is what the schedule starts with. */

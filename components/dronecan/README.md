@@ -16,10 +16,12 @@ code. See `../../README.md` for the repository layout.
 | `include/dronecan_params.h`        | The firmware's parameter table, see Parameters                                     |
 | `include/dronecan_flash_layout.h`  | Flash map of the STM32G0B1: OTA slots and the parameter area, the layout default   |
 | `include/dronecan_param_store.h`   | Record layout, ring order and the medium contract, HAL free                        |
+| `include/dronecan_crc64.h`         | CRC-64-WE, the hash `SoftwareVersion.image_crc` carries                            |
 | `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart                           |
 | `src/dronecan_handlers.c`          | The core support matrix plus the per firmware fallback hook                        |
 | `src/dronecan_params.c`            | Parameter lookup, range checks, defaults, the persistent blob                      |
 | `src/dronecan_param_store.c`       | Record framing, CRC, the ring and the medium calls                                 |
+| `src/dronecan_crc64.c`             | Nibble table implementation of the CRC, see Behaviour notes                        |
 | `src/msgs/msg_*.c`                 | One module per message (state + publish + on_request)                              |
 | `cmake/dronecan_deps.cmake`        | Builds `canard` + `dronecan_msgs`, owns the ABI relevant libcanard options         |
 | `cmake/dronecan_regen.cmake`       | Opt-in `dronecan_regen` target, driven by the firmware's message whitelist         |
@@ -307,6 +309,21 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   bytes into the last 4. The tail follows the hardware only, never the firmware identity:
   `server/Entry` and a GCS key a device on this id, so a version bump must not mint a new node.
   The rule is pinned by `tests/test_services.c`.
+- **GetNodeInfo carries the version, the commit and the image hash.**
+  `software_version.major/minor` come from `DRONECAN_SW_VERSION_*`, `vcs_commit` is the build
+  time `git rev-parse --short` (`DRONECAN_VCS_COMMIT`, `components/dronecan/CMakeLists.txt`,
+  overridable for a build without git), and `image_crc` is CRC-64-WE over the image the node
+  actually runs. The core reports the CRC only once a platform handed one in
+  (`dronecan_fw_info_set_image_crc()`): without a value the `OPTIONAL_FIELD_FLAG_IMAGE_CRC`
+  flag stays clear, so a node that cannot hash its own image does not claim a zero hash. On
+  this board the board header hashes from the linker script's `_image_start`/`_image_end`,
+  i.e. exactly the bytes `objcopy -O binary` writes, so a host reproduces the value with
+  `arm-none-eabi-objcopy -O binary <elf> <bin>` plus CRC-64-WE over the whole file
+  (`dronecan.dsdl.signature.Signature` in the DSDL tooling is the same hash). Note that
+  DroneCAN GUI Tool's "Software version/CRC64" row joins the first box into
+  `major.minor.commit` when the commit flag is set, which is why the version there reads
+  `0.1.04163394`; the second box is `image_crc` and is empty for a node that does not report
+  one.
 - **CAN FD is a runtime switch.** `dronecan_set_canfd(bool)` affects transfers the
   node initiates (broadcasts, requests). Responses mirror the transport of the
   incoming request, so a classic-only requester always gets classic frames.
