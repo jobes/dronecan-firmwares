@@ -10,6 +10,7 @@
 #include <uavcan.protocol.RestartNode_res.h>
 
 #include "dronecan.h"
+#include "dronecan_unique_id.h"
 #include "fake_port.h"
 
 #define PEER_NODE_ID 120
@@ -204,6 +205,85 @@ static void test_get_node_info_classic(void)
     const uint8_t expected_flags = UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT;
     TEST_ASSERT_EQUAL_UINT8(expected_flags,
                             (uint8_t)(s_node_info.software_version.optional_field_flags & expected_flags));
+}
+
+/* A port with 96 bits of factory entropy completes the 128 bit field with this helper instead
+ * of leaving zeros behind: the allocator and a GCS key a device on every byte of it (all
+ * zeros is the DSDL's "undefined"). */
+static void unique_id_prefix(uint8_t *out, uint8_t seed)
+{
+    memset(out, 0, 16U);
+    for (uint8_t i = 0U; i < 12U; i++)
+    {
+        out[i] = (uint8_t)(seed + i);
+    }
+}
+
+static void test_unique_id_complete_fills_a_short_id(void)
+{
+    uint8_t id[16];
+    unique_id_prefix(id, 0x10U);
+
+    dronecan_unique_id_complete(id, 12U);
+
+    for (uint8_t i = 0U; i < 12U; i++)
+    {
+        TEST_ASSERT_EQUAL_HEX8((uint8_t)(0x10U + i), id[i]);
+    }
+    TEST_ASSERT_TRUE((uint8_t)(id[12] | id[13] | id[14] | id[15]) != 0U);
+}
+
+static void test_unique_id_complete_is_deterministic_and_follows_the_prefix(void)
+{
+    uint8_t first[16];
+    uint8_t again[16];
+    uint8_t other[16];
+
+    unique_id_prefix(first, 0x10U);
+    unique_id_prefix(again, 0x10U);
+    unique_id_prefix(other, 0x20U);
+
+    dronecan_unique_id_complete(first, 12U);
+    dronecan_unique_id_complete(again, 12U);
+    dronecan_unique_id_complete(other, 12U);
+
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(first, again, 16U);
+    TEST_ASSERT_TRUE(memcmp(&first[12], &other[12], 4U) != 0);
+}
+
+/* A tail that is not a whole 32 bit word, and the two lengths that mean "do nothing". */
+static void test_unique_id_complete_handles_the_edges(void)
+{
+    uint8_t odd[16];
+    memset(odd, 0, 16U);
+    for (uint8_t i = 0U; i < 13U; i++)
+    {
+        odd[i] = (uint8_t)(0x30U + i);
+    }
+
+    dronecan_unique_id_complete(odd, 13U);
+    TEST_ASSERT_TRUE((uint8_t)(odd[13] | odd[14] | odd[15]) != 0U);
+
+    uint8_t full[16];
+    for (uint8_t i = 0U; i < 16U; i++)
+    {
+        full[i] = (uint8_t)(0xA0U + i);
+    }
+    dronecan_unique_id_complete(full, 16U);
+    dronecan_unique_id_complete(full, 0U);
+    dronecan_unique_id_complete(full, 200U);
+    for (uint8_t i = 0U; i < 16U; i++)
+    {
+        TEST_ASSERT_EQUAL_HEX8((uint8_t)(0xA0U + i), full[i]);
+    }
+
+    uint8_t empty[16];
+    memset(empty, 0, 16U);
+    dronecan_unique_id_complete(empty, 0U);
+    for (uint8_t i = 0U; i < 16U; i++)
+    {
+        TEST_ASSERT_EQUAL_HEX8(0U, empty[i]);
+    }
 }
 
 static void test_get_node_info_canfd_uses_fewer_frames(void)
@@ -441,6 +521,9 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_get_node_info_classic);
+    RUN_TEST(test_unique_id_complete_fills_a_short_id);
+    RUN_TEST(test_unique_id_complete_is_deterministic_and_follows_the_prefix);
+    RUN_TEST(test_unique_id_complete_handles_the_edges);
     RUN_TEST(test_get_node_info_canfd_uses_fewer_frames);
     RUN_TEST(test_classic_request_answered_with_classic_response);
     RUN_TEST(test_get_transport_stats);

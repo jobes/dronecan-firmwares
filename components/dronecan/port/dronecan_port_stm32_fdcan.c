@@ -4,6 +4,7 @@
 
 #include "dronecan.h"
 #include "dronecan_iwdg.h"
+#include "dronecan_unique_id.h"
 #include "fdcan.h"
 #include "msgs/msg_node_status.h"
 
@@ -282,14 +283,15 @@ static void port_reset(void)
     NVIC_SystemReset();
 }
 
+/* The STM32 UID is 96 bits, so the last 4 of the 128 bit id are derived from it. */
 static void port_get_unique_id(uint8_t out[16])
 {
     const uint32_t uid[3] = {HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()};
 
-    memset(out, 0, 16U);
     memcpy(&out[0], &uid[0], 4U);
     memcpy(&out[4], &uid[1], 4U);
     memcpy(&out[8], &uid[2], 4U);
+    dronecan_unique_id_complete(out, 12U);
 }
 
 /* No HAL IWDG driver in this tree (the module is not enabled in the .ioc), so the key

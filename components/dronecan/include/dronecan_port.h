@@ -23,7 +23,9 @@ typedef struct
     uint64_t (*micros)(void);
     /* Optional (NULL allowed). Restarts the MCU. */
     void (*reset)(void);
-    /* Optional (NULL allowed). 16 byte hardware unique id. */
+    /* Optional (NULL allowed). 16 byte hardware unique id. A hardware with fewer bytes
+     * completes the rest itself (port/dronecan_unique_id.h), so the field is never left
+     * partly zero. */
     void (*get_unique_id)(uint8_t out[16]);
     /* Optional (NULL allowed). Starts the hardware watchdog. Called once, BEFORE init()
      * and before the main loop, so a failed clock or peripheral init becomes a reset

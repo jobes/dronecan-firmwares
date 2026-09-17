@@ -300,6 +300,13 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   lives in RAM only: the node needs an allocator after every reboot and stays silent without
   one, because persisting the ID would have to go into the flash params area
   (`dronecan_flash_layout.h`), which the parameters use but nothing else does yet.
+- **The 128 bit unique id is completed by the port.** `uavcan.protocol.HardwareVersion` wants
+  16 bytes and reads an all zero one as "undefined", so a port whose hardware has fewer
+  completes it itself: `port_get_unique_id()` copies the 96 bit STM32 UID and calls
+  `dronecan_unique_id_complete()` from `port/dronecan_unique_id.h`, which hashes those 12
+  bytes into the last 4. The tail follows the hardware only, never the firmware identity:
+  `server/Entry` and a GCS key a device on this id, so a version bump must not mint a new node.
+  The rule is pinned by `tests/test_services.c`.
 - **CAN FD is a runtime switch.** `dronecan_set_canfd(bool)` affects transfers the
   node initiates (broadcasts, requests). Responses mirror the transport of the
   incoming request, so a classic-only requester always gets classic frames.
