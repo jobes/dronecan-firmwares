@@ -52,4 +52,6 @@ set(DRONECAN_CORE_MESSAGES
     uavcan.protocol.dynamic_node_id.Allocation
     uavcan.protocol.param.GetSet
     uavcan.protocol.param.ExecuteOpcode
+    uavcan.protocol.file.BeginFirmwareUpdate
+    uavcan.protocol.file.Read
 )

@@ -16,6 +16,11 @@ void app_init(void)
     dronecan_fw_info_set_image_crc(DRONECAN_BOARD_IMAGE_CRC());
 
     app_params_install();
+#if DRONECAN_OTA
+    /* Before dronecan_init(): the target is read once, for the probation of the running image,
+     * and it is what a download writes into. */
+    dronecan_ota_attach_target(&DRONECAN_BOARD_OTA_TARGET);
+#endif
     dronecan_init(&DRONECAN_BOARD_PORT);
     /* Before the task exists, so a restored period is what the schedule starts with. */
     app_params_load();

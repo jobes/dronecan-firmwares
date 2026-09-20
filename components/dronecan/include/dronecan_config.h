@@ -78,11 +78,54 @@
 #define DRONECAN_MAX_APP_TASKS 4
 #endif
 
+/* Outstanding client requests (dronecan_client_expect_response()): each one is matched by its
+ * data type id and the node it was sent to. The update needs one, a node that polls other nodes
+ * needs one per node it asks. 16 B of RAM per slot. */
+#ifndef DRONECAN_MAX_CLIENT_REQUESTS
+#define DRONECAN_MAX_CLIENT_REQUESTS 2
+#endif
+
 /* uavcan.protocol.param.GetSet and ExecuteOpcode over the firmware's table
  * (dronecan_params.h). Off keeps both services, their codecs and the registry out of the
  * image; the node then answers neither service. */
 #ifndef DRONECAN_PARAMS
 #define DRONECAN_PARAMS 1
+#endif
+
+/* uavcan.protocol.file.BeginFirmwareUpdate plus the file.Read client that downloads the image
+ * into the other bank (dronecan_ota.h). Off keeps the service, the client, both codecs and
+ * the whole update state machine out of the image; the node then ignores an update request and
+ * the bootloader finds nothing to install. */
+#ifndef DRONECAN_OTA
+#define DRONECAN_OTA 1
+#endif
+
+/* Longest image_file_remote_path an update request may carry, i.e. the .bss buffer the path is
+ * kept in while the download runs. The DSDL allows 200 bytes, and a node that accepts more
+ * would be asking for a path it cannot echo back. */
+#ifndef DRONECAN_OTA_PATH_MAX
+#define DRONECAN_OTA_PATH_MAX 200
+#endif
+
+/* One file.Read request is a service, i.e. a lost one is never retransmitted by the transport:
+ * the node has to ask again. 1 s is the single transfer deadline of the standard
+ * (DRONECAN_TX_DEADLINE_US), and a few attempts cover a busy bus without turning a node that
+ * lost its server into a node that retries forever. */
+#ifndef DRONECAN_OTA_REQUEST_TIMEOUT_US
+#define DRONECAN_OTA_REQUEST_TIMEOUT_US 1000000
+#endif
+#ifndef DRONECAN_OTA_REQUEST_ATTEMPTS
+#define DRONECAN_OTA_REQUEST_ATTEMPTS 5
+#endif
+
+/* How long an installed image has to prove itself (dronecan_ota.h). It confirms by getting its
+ * node ID from the allocator or by hearing a NodeStatus of another node, and the whole point is
+ * to replace an image that cannot do either with the one it replaced. Both take well under a
+ * second on a working bus, so this is a generous budget, not a wait for anything. An image that
+ * keeps resetting before it confirms is rolled back by the bootloader instead
+ * (DRONECAN_OTA_BOOT_ATTEMPTS), independently of this deadline. */
+#ifndef DRONECAN_OTA_CONFIRM_TIMEOUT_US
+#define DRONECAN_OTA_CONFIRM_TIMEOUT_US 10000000
 #endif
 
 /* Runtime switch, see dronecan_set_canfd(). It cannot turn on what the build has

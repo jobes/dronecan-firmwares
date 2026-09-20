@@ -2,7 +2,7 @@
 
 #include "dronecan_param_store.h"
 
-/* The medium of the reserved params area (dronecan_flash_layout.h, 16 KB in the second flash
+/* The medium of the reserved params area (board/stm32g0b1/board/dronecan_flash_layout.h, 16 KB in
  * bank): HAL flash for erase and program, a memory read for load, and the watchdog widened
  * around the blocking part. The ring over it is the core's, see dronecan_param_store.h.
  *

@@ -56,10 +56,13 @@ ENTRY(Reset_Handler)
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 144K
-/* 240K, not the full 256K: the last 16K (0x0803C000) are the parameter area, which the
- * firmware erases and programs at runtime (components/dronecan/include/dronecan_flash_layout.h).
- * Reserving them here is what keeps the image from ever being linked on top of them. */
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 240K
+/* The image lives in the app region of the update map
+ * (components/dronecan/include/dronecan_flash_layout.h): 96 KB at 0x08004000, right after the
+ * bootloader and its state page, and the parameters sit at the top of the same bank. Both banks
+ * carry the same map, so one build runs in either of them after a bank swap. The bootloader
+ * starts it from there and the application moves SCB->VTOR to its own base (VECT_TAB_OFFSET in
+ * the board CMakeLists), so the image must never be linked anywhere else. */
+FLASH (rx)      : ORIGIN = 0x8004000, LENGTH = 96K
 }
 
 /* Highest address of the user mode stack */

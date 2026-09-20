@@ -6,6 +6,9 @@
 #include <uavcan.protocol.GetNodeInfo_req.h>
 #include <uavcan.protocol.GetTransportStats_req.h>
 #include <uavcan.protocol.RestartNode_req.h>
+#if DRONECAN_OTA
+#include <uavcan.protocol.file.BeginFirmwareUpdate_req.h>
+#endif
 #if DRONECAN_PARAMS
 #include <uavcan.protocol.param.ExecuteOpcode_req.h>
 #include <uavcan.protocol.param.GetSet_req.h>
@@ -14,6 +17,9 @@
 #include "msgs/msg_get_node_info.h"
 #include "msgs/msg_get_transport_stats.h"
 #include "msgs/msg_restart_node.h"
+#if DRONECAN_OTA
+#include "msgs/msg_file_begin_firmware_update.h"
+#endif
 #if DRONECAN_PARAMS
 #include "msgs/msg_param_execute_opcode.h"
 #include "msgs/msg_param_getset.h"
@@ -71,6 +77,18 @@ const DroneCanHandlerEntry *dronecan_handler_lookup(CanardTransferType transfer_
             UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_SIGNATURE, dronecan_restart_node_on_request};
         return &s_entry;
     }
+#if DRONECAN_OTA
+    /* The update request of a GCS. The answer to the file.Read requests that follow is not
+     * table driven: it is matched against the outstanding client request in dronecan.c. */
+    case DRONECAN_KEY(CanardTransferTypeRequest,
+                      UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_REQUEST_ID):
+    {
+        static const DroneCanHandlerEntry s_entry = {
+            UAVCAN_PROTOCOL_FILE_BEGINFIRMWAREUPDATE_REQUEST_SIGNATURE,
+            dronecan_file_begin_firmware_update_on_request};
+        return &s_entry;
+    }
+#endif
 #if DRONECAN_PARAMS
     case DRONECAN_KEY(CanardTransferTypeRequest, UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_ID):
     {

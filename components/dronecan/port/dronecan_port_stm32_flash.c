@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "dronecan_config.h"
+#include "dronecan_flash_stm32.h"
 #include "dronecan_iwdg_stm32.h"
 #include "dronecan_param_store.h"
 #include "stm32g0xx_hal.h"
@@ -21,26 +22,6 @@
 /* Set by medium_begin(). The HAL refuses to erase or program while the controller is locked, so
  * an unlock that fails turns the whole operation into a failure instead of a silent no-op. */
 static bool s_unlocked;
-
-/* Flash is erased per page, and the page number the HAL takes is relative to the bank only
- * when the option bytes enable dual bank mode; without them it counts over the whole array.
- * The params area is the second half of the array in both modes, so the address is what the
- * arithmetic starts from. */
-static void params_page(uint8_t slot, uint32_t *out_bank, uint32_t *out_page)
-{
-    const uint32_t address = DRONECAN_PARAM_RECORD_ADDRESS(slot);
-
-    if ((FLASH->OPTR & FLASH_OPTR_DUAL_BANK) != 0U)
-    {
-        *out_bank = FLASH_BANK_2;
-        *out_page = (address - (DRONECAN_FLASH_BASE + DRONECAN_FLASH_BANK_SIZE)) / DRONECAN_FLASH_PAGE;
-    }
-    else
-    {
-        *out_bank = FLASH_BANK_1;
-        *out_page = (address - DRONECAN_FLASH_BASE) / DRONECAN_FLASH_PAGE;
-    }
-}
 
 static void medium_begin(void)
 {
@@ -69,19 +50,7 @@ static bool medium_erase(uint8_t slot)
         return false;
     }
 
-    uint32_t bank;
-    uint32_t page;
-    params_page(slot, &bank, &page);
-
-    FLASH_EraseInitTypeDef erase;
-    memset(&erase, 0, sizeof(erase));
-    erase.TypeErase = FLASH_TYPEERASE_PAGES;
-    erase.Banks = bank;
-    erase.Page = page;
-    erase.NbPages = 1U;
-
-    uint32_t faulty_page = 0U;
-    return HAL_FLASHEx_Erase(&erase, &faulty_page) == HAL_OK;
+    return dronecan_flash_erase_page(DRONECAN_PARAM_RECORD_ADDRESS(slot));
 }
 
 /* Programs the built record. The tail unit of a record is not a whole double word, so the

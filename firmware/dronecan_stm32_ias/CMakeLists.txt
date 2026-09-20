@@ -28,9 +28,15 @@ set(DRONECAN_APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
 # Per firmware DroneCAN configuration (node id, node name, CAN FD policy, buffers).
 set(DRONECAN_CONFIG_HEADER ${DRONECAN_APP_DIR}/Inc/fw_config.h)
 
+# The board this firmware is built for, and the flash map it brings: the component includes the
+# board's layout header for the page geometry, the image regions and the parameter area.
+set(BOARD_DIR ${DRONECAN_ROOT}/board/stm32g0b1)
+set(DRONECAN_FLASH_LAYOUT_HEADER "dronecan_flash_layout.h")
+set(DRONECAN_FLASH_LAYOUT_INCLUDE_DIR ${BOARD_DIR}/board)
+
 add_executable(${FW_NAME})
 
-add_subdirectory(${DRONECAN_ROOT}/board/stm32g0b1 board)
+add_subdirectory(${BOARD_DIR} board)
 add_subdirectory(${DRONECAN_ROOT}/thirdparty thirdparty)
 add_subdirectory(${DRONECAN_COMPONENT_DIR} dronecan)
 

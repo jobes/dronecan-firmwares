@@ -21,6 +21,9 @@ set(DRONECAN_LIBCANARD_DIR ${DRONECAN_ROOT}/thirdparty/libcanard CACHE PATH
     "libcanard sources (canard.c + canard.h)")
 set(DRONECAN_MSGS_DIR ${DRONECAN_ROOT}/thirdparty/dronecan_msgs CACHE PATH
     "generated dronecan_msgs (include/ + src/)")
+# The board whose flash map and board header the tests put under test; override to test another.
+set(DRONECAN_BOARD_DIR ${DRONECAN_ROOT}/board/stm32g0b1/board CACHE PATH
+    "board directory with dronecan_board.h and dronecan_flash_layout.h")
 if(NOT EXISTS ${DRONECAN_LIBCANARD_DIR}/canard.c)
     message(FATAL_ERROR "Pass -DDRONECAN_LIBCANARD_DIR=<dir with canard.c>")
 endif()
@@ -46,16 +49,25 @@ include(${DRONECAN_DIR}/dronecan_sources.cmake)
 
 add_library(dronecan_test STATIC
     ${DRONECAN_CORE_SOURCES}
+    # The boot decision is a platform mechanism, not core: the firmware's bootloader project and
+    # this test library are the only things that compile it, and that is what boot/ is for.
+    ${DRONECAN_DIR}/boot/dronecan_ota_boot.c
     fake_port.c
     unity/unity.c)
 target_include_directories(dronecan_test PUBLIC
     ${DRONECAN_DIR}/include
+    ${DRONECAN_DIR}/boot
     ${DRONECAN_DIR}/port # dronecan_iwdg.h is HAL free on purpose, the timing is tested here
+    # The flash map and the board interface: the host tests pin the STM32G0B1 board's layout.
+    ${DRONECAN_BOARD_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/unity)
+target_compile_definitions(dronecan_test PUBLIC
+    DRONECAN_FLASH_LAYOUT_HEADER="dronecan_flash_layout.h")
 target_link_libraries(dronecan_test PUBLIC canard_host dronecan_msgs_host)
 
-foreach(test_name dispatch heartbeat services flash_layout iwdg extensions params param_store)
+foreach(test_name dispatch heartbeat services flash_layout iwdg extensions params param_store ota
+                   ota_boot client)
     add_executable(test_${test_name} test_${test_name}.c)
     target_link_libraries(test_${test_name} PRIVATE dronecan_test)
     add_test(NAME ${test_name} COMMAND test_${test_name})
@@ -68,10 +80,13 @@ add_executable(test_node_id
     ${DRONECAN_CORE_SOURCES}
     fake_port.c
     unity/unity.c)
-target_compile_definitions(test_node_id PRIVATE DRONECAN_NODE_ID=0)
+target_compile_definitions(test_node_id PRIVATE
+    DRONECAN_NODE_ID=0
+    DRONECAN_FLASH_LAYOUT_HEADER="dronecan_flash_layout.h")
 target_include_directories(test_node_id PRIVATE
     ${DRONECAN_DIR}/include
     ${DRONECAN_DIR}/port
+    ${DRONECAN_BOARD_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 target_link_libraries(test_node_id PRIVATE canard_host dronecan_msgs_host)

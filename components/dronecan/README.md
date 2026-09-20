@@ -14,24 +14,34 @@ code. See `../../README.md` for the repository layout.
 | `include/dronecan_port.h`          | The only hardware contract: init, tx, tx completions, micros, reset, uid, watchdog |
 | `include/dronecan_handlers.h`      | Handler registry types                                                             |
 | `include/dronecan_params.h`        | The firmware's parameter table, see Parameters                                     |
-| `include/dronecan_flash_layout.h`  | Flash map of the STM32G0B1: OTA slots and the parameter area, the layout default   |
+| `include/dronecan_ota.h`           | The update over DroneCAN: the file.Read client and the target contract             |
+| `include/dronecan_ota_record.h`    | The record in the state page, shared with the bootloader, HAL free                 |
 | `include/dronecan_param_store.h`   | Record layout, ring order and the medium contract, HAL free                        |
 | `include/dronecan_crc64.h`         | CRC-64-WE, the hash `SoftwareVersion.image_crc` carries                            |
-| `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart                           |
+| `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart, client requests          |
 | `src/dronecan_handlers.c`          | The core support matrix plus the per firmware fallback hook                        |
 | `src/dronecan_params.c`            | Parameter lookup, range checks, defaults, the persistent blob                      |
 | `src/dronecan_param_store.c`       | Record framing, CRC, the ring and the medium calls                                 |
+| `src/dronecan_ota.c`               | The download session, the retry timer and the probation of an installed image      |
+| `src/dronecan_ota_record.c`        | Serializing and validating the record                                              |
 | `src/dronecan_crc64.c`             | Nibble table implementation of the CRC, see Behaviour notes                        |
 | `src/msgs/msg_*.c`                 | One module per message (state + publish + on_request)                              |
 | `cmake/dronecan_deps.cmake`        | Builds `canard` + `dronecan_msgs`, owns the ABI relevant libcanard options         |
 | `cmake/dronecan_regen.cmake`       | Opt-in `dronecan_regen` target, driven by the firmware's message whitelist         |
-| `port/dronecan_port_stm32_fdcan.c` | The only file touching the HAL (FDCAN1 + IRQ + IWDG)                               |
+| `port/dronecan_port_stm32_fdcan.c` | FDCAN1 + IRQ + IWDG, the transport of this board                                   |
+| `port/dronecan_flash_stm32.h`      | The two flash operations the ports share (bank/page lookup, page erase, program)   |
 | `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                                |
-| `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium                                   |
+| `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium and the update target             |
 | `port/dronecan_port_stm32_flash.c` | The flash medium of the parameter store, see Parameters in flash                   |
-| `tests/`                           | Host tests (Unity + fake port + in-memory bus)                                     |
+| `port/dronecan_port_stm32_ota.c`   | The update target: the other bank's app region, see Firmware update                |
+| `boot/dronecan_ota_boot.h`         | What a bootloader does before it starts the application                            |
+| `boot/dronecan_ota_boot.c`         | The boot decision: check the other bank, prepare it, flip the swap, or nothing     |
+| `tests/`                           | Host tests (Unity + fake port + in-memory bus + in-memory flash)                   |
 
-The core is HAL free so it can be compiled and tested on the host.
+The core is HAL free so it can be compiled and tested on the host. `boot/` is not part of the
+core library: only a bootloader compiles it (see `dronecan_sources.cmake`), because its contract
+needs the state page and both banks of the flash map, and a board without a mirrored layout has
+no such thing.
 
 ## Adding a message
 
@@ -143,8 +153,9 @@ The store is the core's (`src/dronecan_param_store.c`): the record, the CRC, the
 the calls into the hardware are platform independent, and a platform only supplies the medium
 (`DroneCanParamMedium`, `include/dronecan_param_store.h`). The STM32 medium is
 `port/dronecan_port_stm32_flash.c`, HAL flash for the reserved parameters area (16 KB at
-`0x0803C000`, `include/dronecan_flash_layout.h`). The firmware attaches the medium and
-registers the store before `dronecan_init()`, and restores right after:
+`0x0801C000`, in the bank that is running; `board/stm32g0b1/board/dronecan_flash_layout.h`). The
+firmware attaches the medium and registers the store before `dronecan_init()`, and restores right
+after:
 
 ```c
 app_params_install();   /* the table, the medium and the store */
@@ -189,26 +200,175 @@ publisher with `app_params_publish_period_us()`, i.e. with the restored period.
   which a hung node takes longer to reset is bounded by the operation itself, and the
   watchdog has to be running already, which is why the firmware arms it in `app_init_early()`.
 - **The page number follows the option bytes.** The HAL takes a bank relative page in dual
-  bank mode and an absolute one otherwise (RM0444 PNB/BKER), and the store picks accordingly
-  from `FLASH_OPTR`. The parameters live in the second half of the array either way, so the
-  same address works on a chip that was never switched to dual bank mode.
+  bank mode and an absolute one otherwise (RM0444 PNB/BKER), and `port/dronecan_flash_stm32.h`
+  picks between them from `FLASH_OPTR` and the address, so the same helper is right for every
+  region and for a chip that was never switched to dual bank mode.
 - **The blob has a size limit**: `DRONECAN_PARAM_BLOB_MAX` (256 B) holds the name, the type and
   the value of every parameter, which is a lot of room for a sensor node and enough for the two
   air data tables. A firmware with a much larger table raises it; the record still has to fit
   one page, which the static assert in the store checks. A blob that does not fit makes SAVE
   answer `ok = false` instead of writing half of the configuration.
-- **The area is reserved at link time too**: `board/stm32g0b1/STM32G0B1xx_FLASH.ld` gives the
-  image 240 KB instead of the full 256 KB, so it can never be linked on top of the parameters.
+- **The area is reserved at link time too**: the parameters sit at the top of each bank, outside
+  the app region an update writes, and `board/stm32g0b1/STM32G0B1xx_FLASH.ld` links the image into
+  its own 96 KB region (leaving room for the 16 KB the parameters take), so it can never grow
+  over them.
+
+## Firmware update
+
+The node updates itself over the bus: an application side `uavcan.protocol.file.Read` client
+downloads the image into the **other** bank, and a small bootloader - no DroneCAN stack, no
+canard, no HAL outside the flash driver - checks it and flips the hardware bank swap over to it on
+the next boot. A freshly installed image is not trusted: it has to prove that it can use the bus,
+and if it does not, the bootloader flips back to the bank the previous image is still in. The three
+parts are `src/dronecan_ota.c` (the download), `boot/dronecan_ota_boot.c` (the boot decision) and
+`port/dronecan_port_stm32_ota.c` (the flash).
+
+### The flow
+
+1. The GUI tool sends `uavcan.protocol.file.BeginFirmwareUpdate` with its own node id and the
+   path of the image it will serve. The node answers `ERROR_OK` **before** anything happens
+   (the DSDL asks for exactly that) and switches to `MODE_SOFTWARE_UPDATE`.
+2. The node asks the requester for the file in 256 byte chunks (`file.Read`, offsets 0, 256,
+   512 ...) and writes each chunk into the app region of the **other** bank, erasing a page when
+   a chunk starts on one. A short (possibly empty) answer is the end of the file, and a request
+   that is not answered within a second is repeated a few times before the session is abandoned.
+3. On the last chunk the node computes the CRC of what the download wrote, stores it in the
+   record in its own state page - _"install the image in the other bank, this long, this CRC"_ -
+   and restarts.
+4. The bootloader checks that image (start vector and CRC), copies the boot region and the
+   parameters into the other bank, hands it the `UNCONFIRMED` record and flips the bank swap. One
+   option byte decides which bank the reset vector runs, so no image is copied and the one the
+   update replaces stays untouched in the bank it came from.
+5. The application confirms itself as soon as it has proven that it can use the bus: it got its
+   node id from the allocator, or it heard a `NodeStatus` of another node. Confirming erases the
+   record, i.e. the bank the replaced image sits in may be written over by the next update.
+6. An image that never confirms is rolled back: after `DRONECAN_OTA_CONFIRM_TIMEOUT_US` of not
+   proving anything (10 s) the application writes a revert request and restarts, and the
+   bootloader flips back. An image that keeps resetting before it confirms is rolled back by the
+   boot attempt counter instead (below).
+
+The two criteria are the ones the standard leaves room for: a DNA node is only useful once the
+allocator has given it an address, which proves that it both transmitted and received, and a
+node with a static id shows the same by hearing somebody else. Both are checked once per
+received transfer, so the confirmation costs nothing when there is nothing to confirm.
+
+### The flash map
+
+Both banks carry the same map, `DRONECAN_OTA_BANK_OFFSET` (128 KB) apart, so one build runs in
+either of them and a flip moves the whole bank at once (`board/stm32g0b1/board/dronecan_flash_layout.h`
+has the map and the static asserts that pin it):
+
+```
+0x08000000  boot code  14 KB   the bootloader, at the reset vector, never updated over the bus
+0x08003800  ota state   2 KB   the record the application and the bootloader exchange
+0x08004000  app        96 KB   the image is linked here and executes here
+0x0801C000  config     16 KB   parameters, in the bank that is running
+0x08020000  the same map again, one bank up: what a download writes into
+```
+
+- **One image runs at exactly one address**, so a single build covers the whole update: what
+  changes between two updates is which bank the flash base maps to. `DRONECAN_OTA_IMAGE_MAX` is
+  what one bank leaves for the image after the boot region and the parameters: 96 KB, against
+  around 50 for the Debug build of the air data firmwares and 28 for Release.
+- **The running image is never erased and never copied.** A download goes into the other bank, the
+  install is an option byte, and the image an update replaces stays where it is - which is also
+  the rollback, so it costs no copy either.
+- **The boot region and the parameters are copied across before the flip**: the bank that is
+  flipped to has to be able to boot on its own and to find the configuration, and the parameters
+  are the ones the running image had when it was updated.
+- **No region crosses a bank boundary**, so an erase is always a single bank operation. Writing
+  the bank the code executes from is allowed (the CPU stalls until the page is done) and happens
+  for the parameters. A write into the other bank does not stall anything.
+- **An erase takes the physical bank, a read or write the swapped one.** `nSWAP_BANK` exchanges
+  which half of the address space a bank is, and the erase is tied to the hardware bank, so the
+  two disagree whenever the swap is set. `dronecan_flash_page_of()` in
+  `port/dronecan_flash_stm32.h` is where they are put together again, and `test_flash_layout.c`
+  pins it.
+
+The record is 28 bytes at the start of the state page: magic, format version, state, `image_len`
+(the bytes in the other bank that an install checks and flips to), `attempts` and `crc64` of that
+image. The state page sits in the boot region, so a flip carries it along: the record that counts
+is the one in the bank the flash base maps to. The application writes its own (`INSTALL`), the
+bootloader writes the record of the bank it is about to flip to (`UNCONFIRMED`) and clears the one
+it leaves behind, and an installed image asks for the flip back itself with `REVERT`. An erased
+page reads 0xFF and fails the magic check, so "no update" and "a damaged record" are the same
+harmless answer - the node boots the image it has - and a stale record in the bank that is not
+running is never read.
+
+Every step of an install is repeatable: the record stays `INSTALL` until the own page is cleared,
+and the flip comes last, once the other bank has its boot region, its parameters and its record. A
+power loss before the flip therefore repeats the step or leaves the running image alone, and one
+around the flip either keeps this bank running or lands in the other one, whose record was written
+before. The single step that cannot be repeated is the option byte write itself (below).
+
+### The boot attempt counter
+
+An unconfirmed image gets `DRONECAN_OTA_BOOT_ATTEMPTS` (3) starts. Each one decrements the
+counter in the record; at zero the bootloader clears the record of the other bank and flips back,
+so the image that ran before is trusted again (no record) and cannot start a rollback loop. The
+counter only moves when the board really restarts, which is why the bootloader arms the watchdog
+to 4 s (before it writes anything) and re-arms it before it jumps into the application: an image
+that hangs before it arms its own watchdog, or one that faults into the startup file's
+`Default_Handler` loop, resets back into the bootloader instead of hanging forever, and that reset
+is what makes the rollback happen.
+
+### What is not verified
+
+The download has no checksum of its own: `file.Read` in this DSDL has no `crc64` field and the
+transfer CRC of a multi frame transfer covers the bus only. What the bootloader checks is the
+CRC-64-WE the application computed over the bytes that really landed in the flash, so a bad flash
+write, a half programmed page or a download that was never completed is caught before the flip. A
+payload that arrived corrupted _and_ was written correctly is not, and is only caught by the image
+not confirming itself - which does catch it, at the price of one rollback.
+
+The option byte write is the one irreversible step: it is programmed with the standard
+option-byte sequence (the HAL does the complement and the wait), and the bootloader only touches
+the swap bit, so RDP and the boot configuration keep their values. It follows a power loss the way
+the option byte area does, and the bank it flips to is only reached when its image, boot region and
+parameters are complete.
+
+### Configuration and cost
+
+| Macro                             | Default | What it does                                             |
+| --------------------------------- | ------- | -------------------------------------------------------- |
+| `DRONECAN_OTA`                    | 1       | Off compiles the service, the client and both codecs out |
+| `DRONECAN_OTA_PATH_MAX`           | 200     | Longest `image_file_remote_path` accepted                |
+| `DRONECAN_OTA_REQUEST_TIMEOUT_US` | 1 s     | How long a chunk request waits before it is repeated     |
+| `DRONECAN_OTA_REQUEST_ATTEMPTS`   | 5       | Requests per chunk before the session is abandoned       |
+| `DRONECAN_OTA_CONFIRM_TIMEOUT_US` | 10 s    | How long an installed image may take to prove itself     |
+| `DRONECAN_OTA_BOOT_ATTEMPTS`      | 3       | Starts an unconfirmed image gets before a rollback       |
+
+The update costs about 6 KB of flash in a Debug build (53.0 KB against 46.5 KB without it) and
+nothing at all with `-DDRONECAN_OTA=0`, which is checked the same way the parameter gate is. The
+bootloader is 7.4 KB of its 14 KB region, with the CRC scan and the swap step in it.
+
+### Tests
+
+`test_ota.c` drives the whole session over the fake bus against a fake file server: the wire
+format of every message (reference vectors from `dronecan` 1.0.27), the chunking, the end of
+file both ways, retries after a lost answer, the refusal of a second request, and the
+confirmation and rollback of an installed image. `test_ota_boot.c` runs the boot decision over an
+in-memory flash whose banks really swap, so an install, a rollback and the power loss in between
+are pinned without a board, and `test_flash_layout.c` pins the map and the bank arithmetic. Only
+the flash access of the two ports needs a hardware check. `test_client.c` drives the client
+request table: two requests at once, a full table, a retry that updates its slot, a late answer,
+an answer from another node and a transfer id wider than the wire carries.
 
 ## Porting to another MCU
 
 The core is HAL free, so the protocol side comes along unchanged: GetSet, ExecuteOpcode, the
-table, the setters, the blob and the whole record ring. A new platform fills two contracts, both
-plain function pointer structs:
+table, the setters, the blob, the whole record ring and the update session. A new platform fills
+three contracts, all plain function pointer structs:
 
 - **`DroneCanPort`** (`include/dronecan_port.h`) - the transport: init, tx, free running micros,
   optional reset, unique id, watchdog and TX completion reporting. One file per controller,
   `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG) is the STM32 one.
+- **`DroneCanOtaTarget`** (`include/dronecan_ota.h`) - the update storage: `begin`, `write`,
+  `commit`, `discard` for the download, and `unconfirmed`, `confirm`, `undo` for the probation of
+  an installed image. `port/dronecan_port_stm32_ota.c` is the example: the app region of the
+  other bank is erased page by page as the chunks arrive and the state page carries the record.
+  A platform without a bootloader leaves the target NULL and the node answers every update
+  request with an error.
 - **`DroneCanParamMedium`** (`include/dronecan_param_store.h`) - the parameter storage: `read`,
   `erase` and `program` per slot, plus optional `begin`/`end` around an operation, which is where
   a platform widens its watchdog. `port/dronecan_port_stm32_flash.c` is the example, about a
@@ -216,23 +376,48 @@ plain function pointer structs:
 
 What a port has to do:
 
-1. Set `DRONECAN_FLASH_LAYOUT_HEADER` to a header of its own, defining `DRONECAN_FLASH_PAGE`,
-   `DRONECAN_FLASH_PROGRAM_UNIT`, `DRONECAN_OTA_PARAMS_BASE` and `DRONECAN_OTA_PARAMS_SIZE`
-   (`include/dronecan_flash_layout.h` is the STM32G0B1 default). The store checks them at compile
-   time, so a missing or wrong one is a build error instead of a write to a bad address.
-2. Reserve the area outside the image: a linker script section, or a partition table entry where
-   the platform has one.
+1. Own the flash map: it is a board property, so the board keeps the header and the firmware
+   passes it to this component (`set(DRONECAN_FLASH_LAYOUT_HEADER "dronecan_flash_layout.h")`
+   plus `set(DRONECAN_FLASH_LAYOUT_INCLUDE_DIR <board>/board)`, the way the firmwares of this tree
+   do it; the STM32G0B1 one is `board/stm32g0b1/board/dronecan_flash_layout.h`). It has to define
+   `DRONECAN_FLASH_PAGE`, `DRONECAN_FLASH_PROGRAM_UNIT`, `DRONECAN_OTA_PARAMS_BASE`,
+   `DRONECAN_OTA_PARAMS_SIZE` and `DRONECAN_OTA_IMAGE_MAX`; `dronecan_param_store.h` and
+   `dronecan_ota_record.h` refuse to compile without them, so a missing or wrong one is a build
+   error instead of a write to a bad address. A platform that also has a bootloader of its own
+   defines the state page, the boot region and the two banks as well (`DRONECAN_OTA_STATE_BASE`,
+   `DRONECAN_OTA_BOOT_BASE`, `DRONECAN_OTA_BOOT_SIZE`, `DRONECAN_OTA_APP_BASE` and the
+   `DRONECAN_OTA_OTHER_*` mirrors); `dronecan_ota_boot.h` is the only file that needs them, and
+   an application never includes it.
+2. Reserve the areas outside the image: a linker script section, or a partition table entry
+   where the platform has one. The image has to be linked at `DRONECAN_OTA_APP_BASE` and it has
+   to fit `DRONECAN_OTA_IMAGE_MAX`, and the vector table has to be moved there too
+   (`VECT_TAB_OFFSET` on this board, asserted in `board/stm32g0b1/board/dronecan_board.h`).
 3. Add a `dronecan_port_<platform>` target guarded by a marker target the SDK provides
    (`components/dronecan/CMakeLists.txt` carries the STM32 and the pattern for a non STM32 host)
    and link that target instead of `dronecan_port_stm32`.
 4. Let the board hand the application its hardware. The board exports an include directory with a
-   `dronecan_board.h` that names the port and the medium
-   (`board/stm32g0b1/board/dronecan_board.h` defines `DRONECAN_BOARD_PORT` and
-   `DRONECAN_BOARD_PARAM_MEDIUM`), and the App sources include that header by name and use only
-   the two macros: `dronecan_watchdog_start(&DRONECAN_BOARD_PORT, ...)`,
-   `dronecan_init(&DRONECAN_BOARD_PORT)`, `dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM)`
-   and `dronecan_params_set_store(&dronecan_param_store)`. Nothing under `App/` names the MCU, so
-   the same application builds on another board that exports its own `dronecan_board.h`.
+   `dronecan_board.h` that names the port, the parameter medium and the update target
+   (`board/stm32g0b1/board/dronecan_board.h` defines `DRONECAN_BOARD_PORT`,
+   `DRONECAN_BOARD_PARAM_MEDIUM`, `DRONECAN_BOARD_OTA_TARGET` and `DRONECAN_BOARD_IMAGE_SIZE()`),
+   and the App sources include that header by name and use only those macros:
+   `dronecan_watchdog_start(&DRONECAN_BOARD_PORT, ...)`, `dronecan_init(&DRONECAN_BOARD_PORT)`,
+   `dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM)`,
+   `dronecan_params_set_store(&dronecan_param_store)` and
+   `dronecan_ota_attach_target(&DRONECAN_BOARD_OTA_TARGET)`.
+   Nothing under `App/` names the MCU, so the same application builds on another board that
+   exports its own `dronecan_board.h`. A board without an update leaves
+   `DRONECAN_BOARD_OTA_TARGET` out and the firmware's attach call behind `#if DRONECAN_OTA`.
+5. A board that updates over the bus also needs a bootloader: it applies the record before the
+   application starts, which is what makes the flip and the rollback possible
+   (`firmware/dronecan_stm32_boot` is the STM32G0B1 one, built from `dronecan_ota_boot.c` +
+   `dronecan_ota_record.c` + `dronecan_crc64.c` and the board's startup, clock and flash HAL - no
+   canard, no generated messages, and the application never compiles any of it). Its swap step
+   needs the controller to have a bank swap option bit; without one, the bootloader is what has to
+   copy the images instead.
+
+   Two of its ops are platform specific in a way that is easy to get wrong: `image_ok` (the start
+   vector and the CRC of the other bank) and `swap_set` (the option byte write, which resets the
+   chip). Both are small; everything around them is `dronecan_ota_boot.c`.
 
 Two things no port can avoid:
 
@@ -240,11 +425,13 @@ Two things no port can avoid:
   relevant, so canard, the generated messages and every application file have to agree, and
   `DRONECAN_CANFD_DEFAULT` then has to stay 0. Responses still mirror the transport of the
   request, so a classic node answers a classic requester.
-- **The medium widens the watchdog itself.** A flash operation that blocks longer than the
-  configured period cannot kick it, and only the platform knows its watchdog (`begin`/`end`).
+- **The platform widens the watchdog itself.** A flash operation that blocks longer than the
+  configured period cannot kick it, and only the platform knows its watchdog (the parameter
+  medium's `begin`/`end`, and the update target around each operation).
 
-The ring is host tested (`tests/test_param_store.c`), so a new port only has to get `read`,
-`erase` and `program` right - that part needs a hardware check.
+The ring is host tested (`tests/test_param_store.c`), the update state machines too
+(`tests/test_ota.c`, `tests/test_ota_boot.c`), so a new port only has to get its flash
+operations right - those need a hardware check.
 
 ## Build and test
 
@@ -349,7 +536,24 @@ only use the committed output in `thirdparty/dronecan_msgs`.
 - **`dronecan_rx_push_from_isr()` is the only ISR safe entry point.** It copies a
   frame into a lock free SPSC ring; all libcanard calls happen in the main loop.
 - **Responses are queued, then the restart happens.** `uavcan.protocol.RestartNode`
-  answers first and resets after `DRONECAN_RESTART_DELAY_US`.
+  answers first and resets after `DRONECAN_RESTART_DELAY_US`. The update ends the same way, so
+  the last thing a server sees is the node claiming `MODE_SOFTWARE_UPDATE` and going away.
+- **The client request table.** The update download is the first thing in the tree that asks
+  another node for something, so `dronecan_request()` came with
+  `dronecan_client_expect_response()`: a table of `DRONECAN_MAX_CLIENT_REQUESTS` outstanding
+  requests, matched by data type id **and** source node, because a response has no entry in the
+  handler table (that one is keyed by transfer type and data type id only).
+  The answer reaches the caller only when its transfer id is the one the request carried:
+  libcanard does **not** compare it, because the RX state of a response is created for the
+  transfer we just accepted, so the slot does. That is what makes a retry safe - the late answer
+  to the earlier try is dropped instead of writing a chunk twice - and it is also why the slot
+  stores the id masked to the 5 bits the wire carries. An answer ends its expectation, so a
+  caller that wants the next one arms it again; arming the same pair updates the slot in place
+  (a retry), and a full table is a false. Two slots cost 16 B of RAM each and 344 B of Debug code
+  (64 B in Release).
+- **A request we originate follows the bus format** (`tao = !dronecan_canfd_enabled()`), like a
+  broadcast does. A response mirrors the request it answers, so both directions of a service
+  end up with the same TAO.
 
 ## Transport statistics and the standard
 
@@ -476,6 +680,11 @@ Limits that must not be misread:
   on the value the application chose. The application's 500 ms would cut a 64 KB bank erase
   (~1.7 s) short mid-flight, which is why any blocking operation has to size the timeout
   rather than inherit it.
+- **The bootloader does both.** `firmware/dronecan_stm32_boot/Boot/Src/boot_main.c` kicks the
+  watchdog between the pages of a copy and re-arms it to 4 s before it jumps into the
+  application, so an application that hangs before it arms its own - or one that faults into
+  the startup file's `Default_Handler` - resets back into the bootloader instead of hanging.
+  That reset is what makes the boot attempt counter of an unconfirmed image run down.
 - The watchdog covers hangs, not wrong behaviour. A loop that keeps iterating but stops
   doing useful work (deaf FDCAN, a task that never completes) still kicks it; that class of
   bug has to show up in the stats and deadlines instead.

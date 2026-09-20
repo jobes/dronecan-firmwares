@@ -5,15 +5,14 @@
 
 #include "dronecan_params.h"
 
-/* Geometry of the parameter area: page size, program unit and where the area sits. A platform
- * that is not the STM32G0B1 replaces the default by setting DRONECAN_FLASH_LAYOUT_HEADER to its
- * own file, the same way DRONECAN_CONFIG_HEADER replaces dronecan_config.h. Whichever file it
- * is, it has to define the four macros checked below. */
-#ifdef DRONECAN_FLASH_LAYOUT_HEADER
-#include DRONECAN_FLASH_LAYOUT_HEADER
-#else
-#include "dronecan_flash_layout.h"
+/* Geometry of the parameter area: page size, program unit and where the area sits. That is a
+ * board property, so the board exports a layout header of its own and the build points
+ * DRONECAN_FLASH_LAYOUT_HEADER at it (board/stm32g0b1 does), the same way DRONECAN_CONFIG_HEADER
+ * points the configuration at a firmware's file. */
+#if !defined(DRONECAN_FLASH_LAYOUT_HEADER)
+#error "point DRONECAN_FLASH_LAYOUT_HEADER at the board's flash layout header"
 #endif
+#include DRONECAN_FLASH_LAYOUT_HEADER
 
 #if !defined(DRONECAN_FLASH_PAGE) || !defined(DRONECAN_FLASH_PROGRAM_UNIT) || \
     !defined(DRONECAN_OTA_PARAMS_BASE) || !defined(DRONECAN_OTA_PARAMS_SIZE)
@@ -100,12 +99,12 @@ typedef struct
 {
     /* Optional (NULL allowed). Called once before the first erase of an operation and once after
      * the last one: a flash operation blocks the main loop and cannot kick the watchdog, so a
-     * platform widens it here and narrows it back (the STM32 port does, dronecan_iwdg_stm32.h). */
+     * platform widens the timeout here and narrows it back (the STM32 port does). */
     void (*begin)(void);
     void (*end)(void);
     /* Required. Reads the slot into *out, false when it holds no valid record. out->payload
-     * points either into the medium (STM32 reads the pages as memory) or into a buffer the next
-     * read reuses, so it is only valid until the next read. */
+     * points either into the medium (a memory mapped flash reads the pages as memory) or into a
+     * buffer the next read reuses, so it is only valid until the next read. */
     bool (*read)(uint8_t slot, DroneCanParamRecord *out);
     /* Required. Erases one slot, i.e. one page. */
     bool (*erase)(uint8_t slot);

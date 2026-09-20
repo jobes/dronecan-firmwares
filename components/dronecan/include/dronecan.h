@@ -104,6 +104,29 @@ int16_t dronecan_broadcast_anonymous(uint64_t signature, uint16_t data_type_id, 
 int16_t dronecan_respond(CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,
                          const void *payload, uint16_t payload_len);
 
+/* Client side of a service: sends a request to another node. The answer is a separate transfer,
+ * so the caller expects it (dronecan_client_expect_response()) before the request leaves.
+ * inout_transfer_id points to a persistent variable, see canardRequestOrRespondObj(). */
+int16_t dronecan_request(uint8_t destination_node_id, uint64_t signature, uint16_t data_type_id,
+                         uint8_t priority, uint8_t *inout_transfer_id, const void *payload,
+                         uint16_t payload_len);
+
+/* Arms one of DRONECAN_MAX_CLIENT_REQUESTS slots for the answer to a request about to be sent:
+ * the answer is accepted when its data type id and its source node match a slot, and it reaches
+ * handler only when its transfer id is the one the request carried (transfer_id is the value the
+ * request's inout_transfer_id holds before it leaves, which libcanard then increments; it is the
+ * 5 bits the wire carries, 0 to 31, and a wider value is masked). An answer, or
+ * dronecan_client_clear_response(), ends the expectation. Arming the same (node_id,
+ * data_type_id) again updates that slot in place, which is what a retry does, and a full table
+ * is a false. The signature is what should_accept() has to report, so it comes from the caller
+ * and not from the table. */
+bool dronecan_client_expect_response(uint8_t node_id, uint16_t data_type_id, uint64_t signature,
+                                     uint8_t transfer_id,
+                                     void (*handler)(CanardInstance *, CanardRxTransfer *));
+
+/* Drops the expectation of that request. False when nothing was outstanding for the pair. */
+bool dronecan_client_clear_response(uint8_t node_id, uint16_t data_type_id);
+
 void dronecan_request_restart(void);
 bool dronecan_restart_pending(void);
 

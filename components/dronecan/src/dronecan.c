@@ -9,6 +9,9 @@
 #if DRONECAN_DNA
 #include "msgs/msg_dynamic_node_id_allocation.h"
 #endif
+#if DRONECAN_OTA
+#include "dronecan_ota.h"
+#endif
 
 static CanardInstance s_canard;
 static const DroneCanPort *s_port;
@@ -28,6 +31,70 @@ static DroneCanStats s_stats;
 static uint64_t s_last_cleanup_us;
 static uint64_t s_restart_at_us;
 static bool s_canfd = DRONECAN_CANFD_DEFAULT;
+
+/* The client side of a service: the outstanding requests, each one matched by the data type id
+ * and the source node it was sent to. The answer is a transfer of its own, so a foreign answer
+ * is refused before libcanard allocates anything for it, and one whose transfer id is not the
+ * request's is dropped before its handler runs - libcanard does not compare it, because the RX
+ * state of a response is created for the transfer it belongs to. An answer ends its expectation,
+ * so a caller that wants the next one arms it again.
+ *
+ * Node id 0 (CANARD_BROADCAST_NODE_ID) marks a free slot: a request only ever goes to a real
+ * node. 16 B per slot, see the field order. */
+typedef struct
+{
+    uint8_t node_id;
+    uint8_t transfer_id;
+    uint16_t data_type_id;
+    uint64_t signature;
+    void (*handler)(CanardInstance *, CanardRxTransfer *);
+} DroneCanClientSlot;
+
+static DroneCanClientSlot s_clients[DRONECAN_MAX_CLIENT_REQUESTS];
+
+_Static_assert(DRONECAN_MAX_CLIENT_REQUESTS >= 1U, "at least one client request slot");
+
+static void client_slot_clear(DroneCanClientSlot *slot)
+{
+    slot->handler = NULL;
+    slot->node_id = CANARD_BROADCAST_NODE_ID;
+    slot->data_type_id = 0U;
+    slot->transfer_id = 0U;
+    slot->signature = 0U;
+}
+
+static DroneCanClientSlot *client_slot_find(uint16_t data_type_id, uint8_t node_id)
+{
+    for (uint32_t i = 0U; i < DRONECAN_MAX_CLIENT_REQUESTS; i++)
+    {
+        DroneCanClientSlot *slot = &s_clients[i];
+        if ((slot->handler != NULL) && (slot->data_type_id == data_type_id) &&
+            (slot->node_id == node_id))
+        {
+            return slot;
+        }
+    }
+    return NULL;
+}
+
+static DroneCanClientSlot *client_slot_arm(uint16_t data_type_id, uint8_t node_id)
+{
+    /* Re-arming the same request is what a retry does, so it updates the slot in place instead
+     * of taking a second one. */
+    DroneCanClientSlot *slot = client_slot_find(data_type_id, node_id);
+    if (slot != NULL)
+    {
+        return slot;
+    }
+    for (uint32_t i = 0U; i < DRONECAN_MAX_CLIENT_REQUESTS; i++)
+    {
+        if (s_clients[i].handler == NULL)
+        {
+            return &s_clients[i];
+        }
+    }
+    return NULL;
+}
 
 typedef struct
 {
@@ -104,6 +171,11 @@ bool dronecan_set_node_id(uint8_t node_id)
         return false;
     }
     canardSetLocalNodeID(&s_canard, node_id);
+#if DRONECAN_OTA
+    /* The allocator answered, so this image both transmitted and received: it is proven, see
+     * dronecan_ota.h. A no-op unless the bootloader installed it and it is still on probation. */
+    dronecan_ota_confirm();
+#endif
     /* The periodic schedule was not advanced while anonymous, so the first heartbeat
      * leaves on the next spin instead of up to one period later. */
     return true;
@@ -112,8 +184,6 @@ bool dronecan_set_node_id(uint8_t node_id)
 static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, uint16_t data_type_id,
                           CanardTransferType transfer_type, uint8_t source_node_id)
 {
-    (void)source_node_id;
-
     /* An anonymous node owns no address: unicast traffic never reaches it (libcanard drops
      * it as WRONG_ADDRESS) and every broadcast is refused here, so no handler runs and no
      * response is built. The one exception is the allocator's Allocation transfer, which is
@@ -129,6 +199,33 @@ static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, ui
         return false;
     }
 
+    /* The answer to an outstanding client request. It has no entry in the handler table (that
+     * one is keyed by transfer type and data type id only), so the source node is checked here
+     * and the signature comes from the caller that is waiting for it. The transfer id is checked
+     * before the handler runs, see on_reception(). */
+    if (transfer_type == CanardTransferTypeResponse)
+    {
+        const DroneCanClientSlot *slot = client_slot_find(data_type_id, source_node_id);
+        if (slot != NULL)
+        {
+            *out_signature = slot->signature;
+            return true;
+        }
+    }
+
+#if DRONECAN_OTA
+    /* A NodeStatus of another node is the proof that this image hears the bus, which is what an
+     * unconfirmed one has to show before it is kept (dronecan_ota.h). The transfer itself is
+     * not wanted, so it is only noticed and not accepted: accepting it would cost an RX state
+     * per peer on the bus. */
+    if ((transfer_type == CanardTransferTypeBroadcast) &&
+        (data_type_id == UAVCAN_PROTOCOL_NODESTATUS_ID) && (source_node_id != 0U) &&
+        (source_node_id != canardGetLocalNodeID(ins)))
+    {
+        dronecan_ota_confirm();
+    }
+#endif
+
     const DroneCanHandlerEntry *entry = dronecan_handler_lookup(transfer_type, data_type_id);
     if (entry == NULL)
     {
@@ -137,7 +234,6 @@ static bool should_accept(const CanardInstance *ins, uint64_t *out_signature, ui
     *out_signature = entry->signature;
     return true;
 }
-
 /* libcanard reports a negative code both for a broken transfer and for the normal "not
  * subscribed" outcome. NOT_WANTED, WRONG_ADDRESS and INCOMPATIBLE_PACKET are ordinary
  * bus traffic (other nodes, other protocols), not errors. */
@@ -159,6 +255,29 @@ static bool is_transport_error(int16_t result)
 
 static void on_reception(CanardInstance *ins, CanardRxTransfer *transfer)
 {
+    /* A response to an outstanding client request bypasses the handler table for the same reason
+     * should_accept() does. Only the request it answers is dispatched: a late answer of one that
+     * was retried or abandoned carries another transfer id. */
+    if (transfer->transfer_type == CanardTransferTypeResponse)
+    {
+        DroneCanClientSlot *slot =
+            client_slot_find(transfer->data_type_id, transfer->source_node_id);
+        if (slot != NULL)
+        {
+            if (slot->transfer_id == transfer->transfer_id)
+            {
+                void (*handler)(CanardInstance *, CanardRxTransfer *) = slot->handler;
+                /* The answer ends the expectation, before the handler: one that asks the next
+                 * question has to find a free slot even when the table is full. */
+                client_slot_clear(slot);
+                s_stats.transfers_rx++;
+                handler(ins, transfer);
+            }
+            canardReleaseRxTransferPayload(ins, transfer);
+            return;
+        }
+    }
+
     const DroneCanHandlerEntry *entry =
         dronecan_handler_lookup(transfer->transfer_type, transfer->data_type_id);
     if (entry != NULL && entry->handler != NULL)
@@ -179,6 +298,10 @@ void dronecan_init(const DroneCanPort *port)
     s_last_cleanup_us = 0;
     s_restart_at_us = 0;
     s_canfd = DRONECAN_CANFD_DEFAULT;
+    for (uint32_t i = 0U; i < DRONECAN_MAX_CLIENT_REQUESTS; i++)
+    {
+        client_slot_clear(&s_clients[i]);
+    }
 
     for (uint32_t i = 0; i < s_task_count; i++)
     {
@@ -201,6 +324,12 @@ void dronecan_init(const DroneCanPort *port)
     dronecan_dna_init();
 #else
     canardSetLocalNodeID(&s_canard, DRONECAN_NODE_ID);
+#endif
+
+#if DRONECAN_OTA
+    /* After the node identity, and after the port: the probation of an installed image is read
+     * from flash and its deadline starts from the port's clock. */
+    dronecan_ota_init();
 #endif
 }
 
@@ -227,6 +356,12 @@ void dronecan_spin_once(void)
      * timer and the periodic schedule below. */
 #if DRONECAN_DNA
     dronecan_dna_spin();
+#endif
+
+#if DRONECAN_OTA
+    /* The update session runs on its own timer, not as a periodic task: the next chunk is asked
+     * for as soon as the previous one arrived, and again only when the answer is overdue. */
+    dronecan_ota_spin();
 #endif
 
     /* No periodic message is published before the node owns an address, and the schedule is
@@ -488,6 +623,86 @@ void dronecan_request_restart(void)
 bool dronecan_restart_pending(void)
 {
     return s_restart_at_us != 0;
+}
+
+int16_t dronecan_request(uint8_t destination_node_id, uint64_t signature, uint16_t data_type_id,
+                         uint8_t priority, uint8_t *inout_transfer_id, const void *payload,
+                         uint16_t payload_len)
+{
+    /* An anonymous node may not ask anybody anything (libcanard would refuse it as well, but
+     * the caller gets the reason instead of a generic error code). */
+    if (!dronecan_node_id_is_set())
+    {
+        return -CANARD_ERROR_NODE_ID_NOT_SET;
+    }
+
+    CanardTxTransfer transfer;
+    canardInitTxTransfer(&transfer);
+    transfer.transfer_type = CanardTransferTypeRequest;
+    transfer.data_type_signature = signature;
+    transfer.data_type_id = data_type_id;
+    transfer.inout_transfer_id = inout_transfer_id;
+    transfer.priority = priority;
+    transfer.payload = (const uint8_t *)payload;
+    transfer.payload_len = payload_len;
+#if CANARD_ENABLE_CANFD
+    transfer.canfd = s_canfd;
+#endif
+#if CANARD_ENABLE_DEADLINE
+    transfer.deadline_usec = dronecan_micros() + DRONECAN_TX_DEADLINE_US;
+#endif
+#if CANARD_ENABLE_TAO_OPTION
+    /* A request we originate follows the format of the bus, like a broadcast does. */
+    transfer.tao = !s_canfd;
+#endif
+
+    const int16_t result = canardRequestOrRespondObj(&s_canard, destination_node_id, &transfer);
+    if (result > 0)
+    {
+        s_stats.transfers_tx++;
+    }
+    else if (is_transport_error(result))
+    {
+        s_stats.transport_errors++;
+    }
+    return result;
+}
+
+bool dronecan_client_expect_response(uint8_t node_id, uint16_t data_type_id, uint64_t signature,
+                                     uint8_t transfer_id,
+                                     void (*handler)(CanardInstance *, CanardRxTransfer *))
+{
+    if ((handler == NULL) || (node_id < CANARD_MIN_NODE_ID) || (node_id > CANARD_MAX_NODE_ID))
+    {
+        return false;
+    }
+
+    DroneCanClientSlot *slot = client_slot_arm(data_type_id, node_id);
+    if (slot == NULL)
+    {
+        /* Every slot is held by another request. */
+        return false;
+    }
+
+    slot->node_id = node_id;
+    /* A transfer id is 5 bits on the wire (canard.h: 0 to 31), so a caller whose counter is
+     * wider still matches the frame the answer arrives in. */
+    slot->transfer_id = (uint8_t)(transfer_id & 0x1FU);
+    slot->data_type_id = data_type_id;
+    slot->signature = signature;
+    slot->handler = handler;
+    return true;
+}
+
+bool dronecan_client_clear_response(uint8_t node_id, uint16_t data_type_id)
+{
+    DroneCanClientSlot *slot = client_slot_find(data_type_id, node_id);
+    if (slot == NULL)
+    {
+        return false;
+    }
+    client_slot_clear(slot);
+    return true;
 }
 
 void dronecan_report_bus_off(void)
