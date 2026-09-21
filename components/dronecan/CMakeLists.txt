@@ -47,7 +47,8 @@ if(TARGET stm32cubemx)
     add_library(dronecan_port_stm32 STATIC
         port/dronecan_port_stm32_fdcan.c
         port/dronecan_port_stm32_flash.c
-        port/dronecan_port_stm32_ota.c)
+        port/dronecan_port_stm32_ota.c
+        port/dronecan_port_stm32_i2c.c)
     target_include_directories(dronecan_port_stm32 PUBLIC port)
     target_link_libraries(dronecan_port_stm32 PUBLIC dronecan_core stm32cubemx)
 endif()

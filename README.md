@@ -24,8 +24,8 @@ firmware/dronecan_stm32_ias/
 ├── CMakeLists.txt       takes the firmware name from the directory, links the shared layers
 ├── CMakePresets.json    Debug / Release
 └── App/
-    ├── Inc/             app.h, fw_config.h, msg_*.h
-    └── Src/             app.c, msg_*.c
+    ├── Inc/             app.h, fw_config.h, airspeed.h, msg_*.h
+    └── Src/             app.c, app_params.c, airspeed.c, msg_*.c
 ```
 
 | Firmware             | Publishes                                     | DSDL id | Bus               |
@@ -33,13 +33,15 @@ firmware/dronecan_stm32_ias/
 | `dronecan_stm32_ias` | `uavcan.equipment.air_data.IndicatedAirspeed` | 1021    | classic, FD ready |
 | `dronecan_stm32_alt` | `uavcan.equipment.air_data.StaticPressure`    | 1028    | classic           |
 
-Both publish at 20 Hz via `dronecan_add_task()`; the sensor read itself is the stub in
-`App/Src/msg_*.c`. Transport, watchdog, CAN FD policy and node identity come from the shared
-component, and each firmware only chooses them in `App/Inc/fw_config.h`.
+Both publish at 20 Hz via `dronecan_add_task()` at the period `publish_period_ms` holds.
+`dronecan_stm32_ias` reads its differential pressure sensor, see Airspeed sensor below; the static
+pressure of `dronecan_stm32_alt` is still the stub in `App/Src/msg_static_pressure.c`. Transport,
+watchdog, CAN FD policy and node identity come from the shared component, and each firmware only
+chooses them in `App/Inc/fw_config.h`.
 
 The hardware comes from the board, not from the application: `board/stm32g0b1/board/dronecan_board.h`
-names the CAN port and the parameter medium of this board, so nothing under `App/` mentions the
-MCU and the same application sources build on another board (see
+names the CAN port, the I2C bus and the parameter medium of this board, so nothing under `App/`
+mentions the MCU and the same application sources build on another board (see
 `components/dronecan/README.md`, Porting to another MCU).
 
 Both firmwares leave `DRONECAN_NODE_ID` unset (`App/Inc/fw_config.h`), so they start anonymous,
@@ -100,11 +102,93 @@ The node answers, downloads, restarts and comes back with the new image; watch i
 `firmware/dronecan_stm32_ias/build/Debug/dronecan_stm32_ias.bin` is not produced by the build:
 objcopy the ELF, as above. The image has to fit `DRONECAN_OTA_IMAGE_MAX` (96 KB, what one bank
 leaves after the boot region and the parameters); the Debug build of the air data firmwares is
-around 52 KB and the Release build around 28 KB, so the image has room to grow.
+around 63 KB (ias, with the airspeed sensor) and the Release build around 35 KB, so the image
+still has room to grow.
 
 The bootloader only has to be flashed by hand once, at `0x08000000`: the first install copies it
 (and the parameters) into the other bank before it flips, which is what makes that bank bootable
 on its own.
+
+## Airspeed sensor
+
+`dronecan_stm32_ias` reads an XGZP6897D differential pressure sensor (CFSensor) on the board's
+I2C1 (PB6/PB7) and publishes it as `uavcan.equipment.air_data.IndicatedAirspeed` (1021), the
+airspeed in m/s with its variance, which is what **PX4** and a GCS subscribe to. It is published
+at the `publish_period_ms` period from a non blocking sample, and it is silent while that sample
+is stale (see the last bullet).
+
+A node that has to feed an **ArduPilot** autopilot instead needs
+`uavcan.equipment.air_data.RawAirData` (1027): `AP_Airspeed_DroneCAN` subscribes to that message
+only (250 ms timeout) and computes the airspeed from `differential_pressure` itself. This node
+used to publish both; RawAirData is not built in any more, so ArduPilot does not read it - it is
+a PX4/GCS airspeed node.
+
+- The sensor of this node is the **non-C series**, i.e. address `0x6D` with the command register
+  `0x30`, the data register `0x06` (3 bytes pressure, then 2 bytes temperature) and the K factor
+  table of the old datasheet. "XGZP6897DC" is a different device at `0x58`; a node built for one
+  does not talk to the other.
+- Pressure is `raw / K` in Pa, with `K = 2048` for the 2.5 kPa range of `XGZP6897D-2.5-2.5KPA`.
+  **P1 is the pitot tube (total pressure), P2 the static port**: a pair plumbed the other way
+  round reads as a **negative** airspeed, not as a plausible 0 m/s, and another range needs
+  another K in `App/Src/airspeed.c`.
+- Indicated airspeed is `sqrt(2 q / rho0)` with `rho0 = 1.225 kg/m3`, i.e. the range of the
+  sensor is about 230 km/h. The node does not correct for altitude or temperature, so what it
+  sends is indicated airspeed, and the consumer does the rest.
+- `App/Src/airspeed.c` runs a conversion every ~26 ms (25 ms of it the conversion time of the
+  oversampling it programs) and hands the newest sample to both publishers.
+- `airspeed_offset_pa` (float, Pa, default 0) is subtracted from the measured pressure. A
+  differential sensor has a zero error of a few tens of Pa, which is the whole signal at low
+  airspeed, so it is a **ground** calibration: cover the pitot tube (and the static port, both
+  ports then see the same air) and set the parameter until the reading sits at 0 m/s. Covering
+  is what makes the true differential pressure known - the reading is then the error itself.
+- `airspeed_scale` (float, default 1.0, 0..2) multiplies the reported airspeed; it is the
+  installation error of the tube (its position error, a few percent), and it is calibrated **in
+  the air**, against a reference: fly reciprocal headings at the speed of interest, `TAS` is the
+  mean of the two GPS ground speeds, and the ratio of that to the indicated airspeed the node
+  sends (`TAS * sqrt(rho/rho0)` - the node sends indicated airspeed, not TAS) is the scale. A
+  known pressure source (a water column: 1 mm ~ 9.8 Pa, so 100 mm is a 40 m/s reading) does the
+  same on the bench, but only for the sensor and its K, not for the installation. An error that
+  depends on the angle of attack - the same tube reads a little differently in a climb, a descent
+  and in level flight - is more than one scalar can take out. A pair of ports that is plumbed the
+  wrong way round is not something this can fix either: it reads as a negative airspeed, and the
+  fix is the plumbing. The variance is scaled by `scale^2`, because the spread of the value
+  scales with the value.
+- `indicated_airspeed_variance` (m/s)^2 is estimated from the pressure, not left at 0. The error
+  of one sample is the sum (in quadrature) of two parts, `AIRSPEED_ACCURACY_PERCENT` and
+  `AIRSPEED_PRESSURE_FLOOR_PA` in `App/Src/airspeed.c`:
+  - the datasheet's accuracy, which is a **relative** one: 2.5 % of the pressure that is being
+    read, so a bigger reading carries a bigger error in Pa;
+  - the floor, the pressure this sensor cannot resolve at all (noise plus what the calibration of
+    `airspeed_offset_pa` leaves behind), a few Pa, independent of the reading.
+    `v = sqrt(2q/rho0)` turns that pressure error into the airspeed spread it covers, and the
+    interesting part is the ratio: the floor dominates at low pressure, the 2.5 % at high pressure,
+    so **the reading gets relatively more accurate the faster the aircraft flies** - 4.2 % of the
+    airspeed at 10 m/s, 1.6 % at 20 m/s, and 1.25 % (half of 2.5 %, the sqrt halves a relative error)
+    from ~30 m/s up, which is all a 2.5 % gain error ever leaves. In variance terms: 0.17 at 10 m/s,
+    0.10 at 20 m/s (the floor and the gain error are equal there, which is the most accurate absolute
+    point), 0.16 at 30 m/s, 0.39 at 50 m/s. A pitot that sees nothing is the case with no reading to
+    scale with (the pressure sits around 0, and the value may be a little negative there), and the
+    floor answers it: a spread of `k*sqrt(floor)`, 2.86 m/s sigma and a variance of 8.2 for the
+    5 Pa the driver assumes.
+    The datasheet's figure is a total error (linearity, hysteresis, repeatability, temperature) used
+    as the 1 sigma of one measurement, so it errs on the safe side. The floor is the one number the
+    datasheet does not give - measure it on the bench by watching how much a covered pitot jitters;
+    0 makes the accuracy a pure 1.25 % of the airspeed, and 62.5 Pa (the accuracy at the top of the
+    2.5 kPa range) makes it the conservative model where low airspeed is hopeless.
+    That covered-pitot case is a _live_ sensor; a sensor that stopped answering is silent instead,
+    see the next bullet.
+- A sensor that stops answering **stops the traffic**: after 200 ms without a sample the node
+  sends nothing at all, and a consumer times the source out on its own (PX4 after 1 s) and reports
+  the failure. Deliberate - a 0 m/s would be a measurement the node never made, and a GCS cannot
+  tell it from a sensor that works. `NodeStatus.health` goes WARNING after ~0.15 s and ERROR after
+  ~1.5 s of failed reads, back to OK when the sensor answers. A node whose sensor is missing from
+  the start looks exactly like that.
+
+The driver talks to the board through `DroneCanI2c` (`DRONECAN_BOARD_I2C`), so no `HAL_` call
+appears under `App/` - the STM32 implementation is
+`components/dronecan/port/dronecan_port_stm32_i2c.c`. The payload of the message was checked
+against the reference encoder of the DSDL (`dronecan` 1.0.27 on the host) while implementing it:
+4 bytes, airspeed and variance as float16, byte for byte identical, NaN fields included.
 
 ## Adding a message
 

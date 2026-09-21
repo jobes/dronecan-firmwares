@@ -12,3 +12,11 @@ void app_params_load(void);
 /* The publish period in force, the restored one once load() ran. Register the task with it so
  * the parameter and the schedule agree from the first period on. */
 uint32_t app_params_publish_period_us(void);
+
+/* Pressure in Pa subtracted from what the sensor measures, i.e. the sensor's own zero error at
+ * zero airspeed (see airspeed.c). 0.0 without the parameter service. */
+float app_params_airspeed_offset_pa(void);
+
+/* Airspeed multiplier for the installation error of the pitot tube (position error), 0.0 or more.
+ * 1.0 without the parameter service. */
+float app_params_airspeed_scale(void);

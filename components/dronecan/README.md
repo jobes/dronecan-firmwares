@@ -39,6 +39,7 @@ code. See `../../README.md` for the repository layout.
 | `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium and the update target             |
 | `port/dronecan_port_stm32_flash.c` | The flash medium of the parameter store, see Parameters in flash                   |
 | `port/dronecan_port_stm32_ota.c`   | The update target: the other bank's app region, see Firmware update                |
+| `port/dronecan_port_stm32_i2c.c`   | The board's I2C1 as a `DroneCanI2c`, for an application sensor                     |
 | `boot/dronecan_ota_boot.h`         | What a bootloader does before it starts the application                            |
 | `boot/dronecan_ota_boot.c`         | The boot decision: check the other bank, prepare it, flip the swap, or nothing     |
 | `tests/`                           | Host tests (Unity + fake port + in-memory bus + in-memory flash)                   |
@@ -445,7 +446,8 @@ an answer from another node and a transfer id wider than the wire carries.
 
 The core is HAL free, so the protocol side comes along unchanged: GetSet, ExecuteOpcode, the
 table, the setters, the blob, the whole record ring and the update session. A new platform fills
-three contracts, all plain function pointer structs:
+three contracts, all plain function pointer structs, plus the optional `DroneCanI2c` if it has
+an I2C bus an application wants to read a sensor from:
 
 - **`DroneCanPort`** (`include/dronecan_port.h`) - the transport: init, tx, free running micros,
   optional reset, unique id, watchdog, TX completion reporting and two bit rate hooks: the CAN FD
@@ -467,6 +469,11 @@ three contracts, all plain function pointer structs:
   `erase` and `program` per slot, plus optional `begin`/`end` around an operation, which is where
   a platform widens its watchdog. `port/dronecan_port_stm32_flash.c` is the example, about a
   hundred lines and no ring logic in it.
+- **`DroneCanI2c`** (`include/dronecan_i2c.h`) - optional, and not used by the core: a master I2C
+  bus, so an application can read a sensor without naming a HAL. `port/dronecan_port_stm32_i2c.c`
+  is I2C1 of the STM32G0B1 board over `HAL_I2C_Mem_Read`/`Mem_Write`, and the board header names
+  it as `DRONECAN_BOARD_I2C`. A board that has no I2C at all simply does not define the macro,
+  and an application that does not use a sensor never refers to it.
 
 What a port has to do:
 

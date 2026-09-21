@@ -1,8 +1,8 @@
 #pragma once
 
-/* What the DroneCAN node of this board is made of: the CAN port (FDCAN1), the medium the
- * parameters are kept in and the flash an update is downloaded into (the reserved areas of
- * dronecan_flash_layout.h).
+/* What the DroneCAN node of this board is made of: the CAN port (FDCAN1), the I2C bus a sensor
+ * hangs on (I2C1), the medium the parameters are kept in and the flash an update is downloaded
+ * into (the reserved areas of dronecan_flash_layout.h).
  *
  * The application includes this header by that name and names only the macros below, so
  * nothing under a firmware's App directory knows the MCU and the same App sources build on
@@ -14,10 +14,15 @@
 #include "dronecan_port.h"
 #include "dronecan_port_stm32_fdcan.h"
 #include "dronecan_port_stm32_flash.h"
+#include "dronecan_port_stm32_i2c.h"
 #include "dronecan_port_stm32_ota.h"
 
 /* To dronecan_init() and dronecan_watchdog_start(). */
 #define DRONECAN_BOARD_PORT dronecan_port_stm32_fdcan
+
+/* To a sensor driver in the application: the board's I2C1 (PB6/PB7, brought up by
+ * MX_I2C1_Init()). */
+#define DRONECAN_BOARD_I2C dronecan_i2c_stm32
 
 /* To dronecan_param_store_attach(). */
 #define DRONECAN_BOARD_PARAM_MEDIUM dronecan_param_medium_stm32_flash

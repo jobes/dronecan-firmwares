@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "airspeed.h"
 #include "app_params.h"
 #include "dronecan.h"
 #include "dronecan_board.h"
@@ -25,6 +26,9 @@ void app_init(void)
     /* Before the task exists, so a restored period is what the schedule starts with. */
     app_params_load();
 
+    /* The sensor may not answer yet: the driver retries from app_spin(). */
+    airspeed_init();
+
     if (!dronecan_add_task(app_params_publish_period_us(), msg_indicated_airspeed_publish))
     {
         /* No slot left, the node would silently stop publishing airspeed. */
@@ -43,5 +47,6 @@ void app_init(void)
 
 void app_spin(void)
 {
+    airspeed_spin();
     dronecan_spin_once();
 }
