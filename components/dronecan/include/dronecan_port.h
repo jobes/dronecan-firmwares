@@ -40,4 +40,12 @@ typedef struct
      * over, transmitted and held is what the controller gave up on. Without this hook a
      * frame counts as transmitted as soon as tx() accepted it. */
     uint32_t (*tx_status)(uint32_t *out_pending);
+
+    /* Optional (NULL allowed). Programs the CAN FD data phase bit rate, in bit/s; 0 puts it
+     * back to the arbitration rate (no bit rate switching). Called from dronecan_init() with
+     * DRONECAN_CANFD_DATA_BITRATE_DEFAULT and for every dronecan_set_canfd_data_bitrate(), so
+     * it must work on a started controller. False when the port cannot generate the rate, and
+     * then it has to have left the previous one in force. Without this hook a node cannot
+     * change its data phase bit rate: dronecan_set_canfd_data_bitrate() always fails. */
+    bool (*set_data_bitrate)(uint32_t bitrate_bps);
 } DroneCanPort;

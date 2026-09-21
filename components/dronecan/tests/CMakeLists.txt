@@ -67,7 +67,7 @@ target_compile_definitions(dronecan_test PUBLIC
 target_link_libraries(dronecan_test PUBLIC canard_host dronecan_msgs_host)
 
 foreach(test_name dispatch heartbeat services flash_layout iwdg extensions params param_store ota
-                   ota_boot client)
+                   ota_boot client fdcan can_params)
     add_executable(test_${test_name} test_${test_name}.c)
     target_link_libraries(test_${test_name} PRIVATE dronecan_test)
     add_test(NAME ${test_name} COMMAND test_${test_name})

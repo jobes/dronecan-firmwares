@@ -7,23 +7,18 @@
 
 #include "dronecan.h"
 #include "dronecan_board.h"
+#include "dronecan_can_params.h"
 #include "dronecan_params.h"
 #include "msg_indicated_airspeed.h"
 
-/* Both parameters take effect at once: canfd switches the transfer format of everything the
- * node sends, publish_period_ms reschedules the airspeed publisher. */
+/* The airspeed publisher's period. The CAN transport parameters (canfd, canfd_bitrate) are the
+ * shared ones, see dronecan_can_params.h. */
 
 #define PUBLISH_PERIOD_MIN_MS 10
 #define PUBLISH_PERIOD_MAX_MS 1000
 #define PUBLISH_PERIOD_DEFAULT_MS ((int32_t)(APP_AIRSPEED_PERIOD_US / 1000U))
 
-static bool s_canfd = (DRONECAN_CANFD_DEFAULT != 0);
 static int32_t s_publish_period_ms = PUBLISH_PERIOD_DEFAULT_MS;
-
-static void on_canfd_change(void)
-{
-    dronecan_set_canfd(s_canfd);
-}
 
 static void on_publish_period_change(void)
 {
@@ -32,14 +27,6 @@ static void on_publish_period_change(void)
 }
 
 static const DroneCanParamDescriptor s_params[] = {
-    {
-        .name = "canfd",
-        .type = DRONECAN_PARAM_BOOL,
-        .flags = DRONECAN_PARAM_FLAG_HAS_DEFAULT,
-        .default_value = {.boolean = (DRONECAN_CANFD_DEFAULT != 0)},
-        .value = &s_canfd,
-        .on_change = on_canfd_change,
-    },
     {
         .name = "publish_period_ms",
         .type = DRONECAN_PARAM_INT,
@@ -60,6 +47,8 @@ void app_params_install(void)
     dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM);
     dronecan_params_set_store(&dronecan_param_store);
     dronecan_params_install(s_params, (uint16_t)(sizeof(s_params) / sizeof(s_params[0])));
+    /* Appended, not merged: the firmware's own table stays index 0. */
+    dronecan_can_params_install();
 }
 
 void app_params_load(void)

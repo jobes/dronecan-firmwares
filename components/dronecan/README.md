@@ -14,6 +14,7 @@ code. See `../../README.md` for the repository layout.
 | `include/dronecan_port.h`          | The only hardware contract: init, tx, tx completions, micros, reset, uid, watchdog |
 | `include/dronecan_handlers.h`      | Handler registry types                                                             |
 | `include/dronecan_params.h`        | The firmware's parameter table, see Parameters                                     |
+| `include/dronecan_can_params.h`    | The shared CAN transport parameters, see Parameters                                |
 | `include/dronecan_ota.h`           | The update over DroneCAN: the file.Read client and the target contract             |
 | `include/dronecan_ota_record.h`    | The record in the state page, shared with the bootloader, HAL free                 |
 | `include/dronecan_param_store.h`   | Record layout, ring order and the medium contract, HAL free                        |
@@ -21,6 +22,7 @@ code. See `../../README.md` for the repository layout.
 | `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart, client requests          |
 | `src/dronecan_handlers.c`          | The core support matrix plus the per firmware fallback hook                        |
 | `src/dronecan_params.c`            | Parameter lookup, range checks, defaults, the persistent blob                      |
+| `src/dronecan_can_params.c`        | The shared `canfd` + `canfd_bitrate` parameters and the calls behind them          |
 | `src/dronecan_param_store.c`       | Record framing, CRC, the ring and the medium calls                                 |
 | `src/dronecan_ota.c`               | The download session, the retry timer and the probation of an installed image      |
 | `src/dronecan_ota_record.c`        | Serializing and validating the record                                              |
@@ -31,6 +33,7 @@ code. See `../../README.md` for the repository layout.
 | `port/dronecan_port_stm32_fdcan.c` | FDCAN1 + IRQ + IWDG, the transport of this board                                   |
 | `port/dronecan_flash_stm32.h`      | The two flash operations the ports share (bank/page lookup, page erase, program)   |
 | `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                                |
+| `port/dronecan_fdcan_timing.h`     | HAL free FDCAN data phase timing math, pinned by the host tests                    |
 | `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium and the update target             |
 | `port/dronecan_port_stm32_flash.c` | The flash medium of the parameter store, see Parameters in flash                   |
 | `port/dronecan_port_stm32_ota.c`   | The update target: the other bank's app region, see Firmware update                |
@@ -73,6 +76,8 @@ All of them are firmware side; the core only calls them.
   `dronecan_set_task_period(run, period_us)` retunes a registered task, which is what the
   `publish_period_ms` parameter below does.
 - `dronecan_params_install(table, count)` - the parameters the node answers for, see below.
+- `dronecan_params_add(table, count)` - the same for a table a shared module brings, so a
+  firmware does not have to copy it into its own; see below.
 
 ## Parameters
 
@@ -87,6 +92,15 @@ the firmware's configuration, not a copy of it.
 - **Name, then index.** A non empty `name` selects the parameter. An empty one falls back to
   `index`, which the DSDL restricts to enumeration: an indexed request is always answered with
   the current value and never writes.
+- **Shared tables are appended, not merged.** `dronecan_params_install()` clears the list and
+  its table owns index 0; `dronecan_params_add()` appends after it (`DRONECAN_PARAM_MAX_TABLES`
+  tables in total), which is what lets a module bring its own static descriptors. The CAN
+  transport parameters come that way: `include/dronecan_can_params.h` installs `canfd` (bool,
+  default `DRONECAN_CANFD_DEFAULT`) and `canfd_bitrate` (int, Mbit/s, 0..5, default 0 = the
+  arbitration rate) with one `dronecan_can_params_install()` call per firmware. Both take
+  effect on the next transfer: the data phase bit rate is programmed into the controller while
+  it runs, and a rate its clock cannot generate is refused, so the answer carries the rate in
+  force.
 - **Unknown is an answer, not an error.** An unknown name, an index past the table or an
   uninstalled table (count 0) answer with an empty name and an empty value, which is how the
   DSDL spells "no such parameter".
@@ -361,8 +375,11 @@ table, the setters, the blob, the whole record ring and the update session. A ne
 three contracts, all plain function pointer structs:
 
 - **`DroneCanPort`** (`include/dronecan_port.h`) - the transport: init, tx, free running micros,
-  optional reset, unique id, watchdog and TX completion reporting. One file per controller,
-  `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG) is the STM32 one.
+  optional reset, unique id, watchdog, TX completion reporting and the CAN FD data phase bit rate
+  (`set_data_bitrate`, which is what `canfd_bitrate` and `dronecan_set_canfd_data_bitrate()` go
+  through; `port/dronecan_fdcan_timing.h` has the HAL free bit timing math for an M_CAN/FDCAN).
+  One file per controller, `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG) is the STM32
+  one. A platform without the hook leaves every data bit rate refused.
 - **`DroneCanOtaTarget`** (`include/dronecan_ota.h`) - the update storage: `begin`, `write`,
   `commit`, `discard` for the download, and `unconfirmed`, `confirm`, `undo` for the probation of
   an installed image. `port/dronecan_port_stm32_ota.c` is the example: the app region of the
@@ -423,7 +440,9 @@ Two things no port can avoid:
 
 - **A controller without CAN FD needs `-DDRONECAN_CANFD=OFF`** - `CANARD_ENABLE_CANFD` is ABI
   relevant, so canard, the generated messages and every application file have to agree, and
-  `DRONECAN_CANFD_DEFAULT` then has to stay 0. Responses still mirror the transport of the
+  `DRONECAN_CANFD_DEFAULT` (and `DRONECAN_CANFD_DATA_BITRATE_DEFAULT`) then have to stay 0. There
+  is no data phase to program either, so `dronecan_set_canfd_data_bitrate()` answers false for
+  every rate and `canfd_bitrate` only ever reports 0. Responses still mirror the transport of the
   request, so a classic node answers a classic requester.
 - **The platform widens the watchdog itself.** A flash operation that blocks longer than the
   configured period cannot kick it, and only the platform knows its watchdog (the parameter
@@ -516,6 +535,17 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   incoming request, so a classic-only requester always gets classic frames.
   FDCAN1 is permanently configured as `FDCAN_FRAME_FD_NO_BRS`, toggling needs no
   peripheral re-init. FD needs an FD capable transceiver.
+- **The FD data phase bit rate is a runtime setting too.** `dronecan_set_canfd_data_bitrate(bps)`
+  (0 = the arbitration rate) programs DBTP/TDCR and switches CCCR.BRS through a short INIT/CCE
+  trip, and every FD frame then carries BRS with it; the `canfd_bitrate` parameter is the
+  shared front end for it. The rate has to be exact - the data phase is a property of the whole
+  bus - so a rate the controller clock cannot divide is refused instead of rounded, and that is
+  why the STM32G0B1 board runs its FDCAN on PLLQ = 40 MHz (`SystemClock_Config()`):
+  1/2/4/5/8 Mbit/s are exact there, while 64 MHz cannot do 5 Mbit/s at all. TDC
+  (DBTP.TDC + TDCR.TDCO, one quantum) compensates the transceiver loop delay the controller
+  measures itself, which is what the data phase of a fast FD frame needs. Both ends of the bus
+  have to be reconfigured, and the frame in flight during the switch is lost: do it while the
+  node is idle.
 - **TAO must match the transport.** TAO (tail array optimization) drops the length prefix
   of a trailing dynamic array, which is what classic frames use. Every payload must be
   encoded with `DRONECAN_ENCODE_TAO(...)`: broadcasts with `!dronecan_canfd_enabled()`,

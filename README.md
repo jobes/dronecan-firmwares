@@ -141,10 +141,25 @@ message, so only the referenced ones get linked.
   frame, so no re-init is needed and TAO follows automatically. The board's controller is
   initialized in FD mode without bit rate switching, so both frame formats can leave at any
   time. A build with `-DDRONECAN_CANFD=OFF` is classic only and ignores the call.
+- **The FD data bit rate is a parameter every firmware shares** (`canfd_bitrate`, Mbit/s,
+  0 = the arbitration rate; `components/dronecan/include/dronecan_can_params.h`), and
+  `dronecan_set_canfd_data_bitrate()` changes it from application code. The board therefore runs
+  its FDCAN on **PLLQ = 40 MHz** (`SystemClock_Config()`: VCO 320 MHz, PLLR /5 keeps SYSCLK at
+  64 MHz): a data phase of 5 Mbit/s is exact only on a clock that divides the whole set
+  1/2/4/5/8 Mbit/s, and 64 MHz cannot (it would be 4.92 or 5.33 Mbit/s, which no peer tolerates).
+  A rate the clock cannot generate is refused, so the parameter answers the rate in force.
+  Both ends of the bus have to be reconfigured, and a frame in flight during the change is lost.
 - `board/stm32g0b1/CMakeLists.txt` is hand maintained: CubeMX regeneration writes a project
   `CMakeLists.txt` into the board directory and would overwrite it. The CubeMX generated
   `cmake/stm32cubemx/CMakeLists.txt` is used as it is (added as a subdirectory, so its relative
   paths stay valid).
+- **The clock tree is hand maintained too.** `board/stm32g0b1/dronecan_stm32g0b1.ioc` carries the
+  derived frequencies and the FDCAN bit timing but no PLL dividers and no FDCAN clock selection,
+  so a CubeMX regeneration would put `SystemClock_Config()` (`PLLN 20`, `PLLQ /8`, `PLLR /5` =
+  VCO 320 MHz, FDCAN 40 MHz, SYSCLK 64 MHz) and `MX_FDCAN1_Init()` (`RCC_FDCANCLKSOURCE_PLL`)
+  back to the old 64 MHz PCLK1 tree and lose the FD data bit rates above 4 Mbit/s. The two
+  functions are the source of truth for the FDCAN kernel clock, and the `.ioc` was updated to
+  match them by hand.
 - The toolchain (`board/stm32g0b1/cmake/gcc-arm-none-eabi.cmake`) is shared between boards and
   therefore does not add the linker script; the board does (`STM32G0B1xx_FLASH.ld` for an
   application, `STM32G0B1xx_BOOT.ld` for the bootloader).

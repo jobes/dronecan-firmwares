@@ -31,6 +31,7 @@ static DroneCanStats s_stats;
 static uint64_t s_last_cleanup_us;
 static uint64_t s_restart_at_us;
 static bool s_canfd = DRONECAN_CANFD_DEFAULT;
+static uint32_t s_data_bitrate = DRONECAN_CANFD_DATA_BITRATE_DEFAULT;
 
 /* The client side of a service: the outstanding requests, each one matched by the data type id
  * and the source node it was sent to. The answer is a transfer of its own, so a foreign answer
@@ -298,6 +299,7 @@ void dronecan_init(const DroneCanPort *port)
     s_last_cleanup_us = 0;
     s_restart_at_us = 0;
     s_canfd = DRONECAN_CANFD_DEFAULT;
+    s_data_bitrate = DRONECAN_CANFD_DATA_BITRATE_DEFAULT;
     for (uint32_t i = 0U; i < DRONECAN_MAX_CLIENT_REQUESTS; i++)
     {
         client_slot_clear(&s_clients[i]);
@@ -316,6 +318,14 @@ void dronecan_init(const DroneCanPort *port)
     if (s_port != NULL && s_port->init != NULL)
     {
         s_port->init();
+    }
+    /* After init(): the port's own start up leaves the data phase at the arbitration rate, and
+     * this is what makes a non-zero default (or a rate restored by the parameter service) take
+     * effect on a running controller. A port that refuses it reports 0 as the rate in force. */
+    if ((s_port != NULL) && (s_port->set_data_bitrate != NULL) &&
+        !s_port->set_data_bitrate(s_data_bitrate))
+    {
+        s_data_bitrate = 0U;
     }
 
     /* Compile time: an unset node ID starts anonymous, the way libcanard initializes the
@@ -506,6 +516,35 @@ void dronecan_set_canfd(bool enabled)
 bool dronecan_canfd_enabled(void)
 {
     return s_canfd;
+}
+
+bool dronecan_set_canfd_data_bitrate(uint32_t bitrate_bps)
+{
+#if CANARD_ENABLE_CANFD
+    if ((s_port == NULL) || (s_port->set_data_bitrate == NULL))
+    {
+        return false;
+    }
+    if (!s_port->set_data_bitrate(bitrate_bps))
+    {
+        return false;
+    }
+    s_data_bitrate = bitrate_bps;
+    return true;
+#else
+    /* A classic only build has no data phase to program. */
+    (void)bitrate_bps;
+    return false;
+#endif
+}
+
+uint32_t dronecan_canfd_data_bitrate(void)
+{
+#if CANARD_ENABLE_CANFD
+    return s_data_bitrate;
+#else
+    return 0U;
+#endif
 }
 
 /* Shared tail of both broadcast paths: queue the transfer and count the outcome. */

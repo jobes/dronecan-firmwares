@@ -2,15 +2,57 @@
 
 #include <string.h>
 
-/* Loaded by the firmware before dronecan_init(), NULL when it declares no parameters. */
-static const DroneCanParamDescriptor *s_table;
-static uint16_t s_count;
+/* The registry is a list of tables: the firmware installs its own, shared modules append theirs,
+ * and GetSet walks the list in that order. Each table stays a static array where it is declared,
+ * so a table a module owns cannot be built by concatenating arrays in the firmware. */
+typedef struct
+{
+    const DroneCanParamDescriptor *table;
+    uint16_t count;
+} ParamTable;
+
+static ParamTable s_tables[DRONECAN_PARAM_MAX_TABLES];
+static uint8_t s_table_count;
 static const DroneCanParamStore *s_store;
+
+static uint16_t param_total(void)
+{
+    uint16_t total = 0U;
+    for (uint8_t i = 0U; i < s_table_count; i++)
+    {
+        total = (uint16_t)(total + s_tables[i].count);
+    }
+    return total;
+}
+
+static const DroneCanParamDescriptor *param_at(uint16_t index)
+{
+    for (uint8_t i = 0U; i < s_table_count; i++)
+    {
+        if (index < s_tables[i].count)
+        {
+            return &s_tables[i].table[index];
+        }
+        index = (uint16_t)(index - s_tables[i].count);
+    }
+    return NULL;
+}
 
 void dronecan_params_install(const DroneCanParamDescriptor *table, uint16_t count)
 {
-    s_table = table;
-    s_count = (table != NULL) ? count : 0U;
+    s_table_count = 0U;
+    dronecan_params_add(table, count);
+}
+
+void dronecan_params_add(const DroneCanParamDescriptor *table, uint16_t count)
+{
+    if ((table == NULL) || (count == 0U) || (s_table_count >= DRONECAN_PARAM_MAX_TABLES))
+    {
+        return;
+    }
+    s_tables[s_table_count].table = table;
+    s_tables[s_table_count].count = count;
+    s_table_count++;
 }
 
 void dronecan_params_set_store(const DroneCanParamStore *store)
@@ -40,13 +82,14 @@ const DroneCanParamDescriptor *dronecan_param_by_name(const char *name, uint8_t 
     {
         return NULL;
     }
-    for (uint16_t i = 0U; i < s_count; i++)
+    for (uint16_t i = 0U; i < param_total(); i++)
     {
-        const char *candidate = s_table[i].name;
+        const DroneCanParamDescriptor *param = param_at(i);
+        const char *candidate = param->name;
         if ((candidate != NULL) && (strlen(candidate) == name_len) &&
             (memcmp(candidate, name, name_len) == 0))
         {
-            return &s_table[i];
+            return param;
         }
     }
     return NULL;
@@ -54,7 +97,7 @@ const DroneCanParamDescriptor *dronecan_param_by_name(const char *name, uint8_t 
 
 const DroneCanParamDescriptor *dronecan_param_by_index(uint16_t index)
 {
-    return (index < s_count) ? &s_table[index] : NULL;
+    return param_at(index);
 }
 
 static bool number_in_range(const DroneCanParamDescriptor *param, float real, int32_t integer,
@@ -146,9 +189,9 @@ bool dronecan_param_set_string(const DroneCanParamDescriptor *param, const char 
 
 void dronecan_params_reset_defaults(void)
 {
-    for (uint16_t i = 0U; i < s_count; i++)
+    for (uint16_t i = 0U; i < param_total(); i++)
     {
-        const DroneCanParamDescriptor *param = &s_table[i];
+        const DroneCanParamDescriptor *param = param_at(i);
         switch ((DroneCanParamType)param->type)
         {
         case DRONECAN_PARAM_REAL:
@@ -297,15 +340,17 @@ static uint16_t blob_entry_length(const DroneCanParamDescriptor *param)
 
 uint16_t dronecan_params_serialize(uint8_t *buffer, uint16_t capacity)
 {
-    if ((buffer == NULL) || (s_count > 0xFFU) || (capacity < 2U))
+    const uint16_t total = param_total();
+
+    if ((buffer == NULL) || (total > 0xFFU) || (capacity < 2U))
     {
         return 0U;
     }
 
     uint16_t offset = 2U;
-    for (uint16_t i = 0U; i < s_count; i++)
+    for (uint16_t i = 0U; i < total; i++)
     {
-        const DroneCanParamDescriptor *param = &s_table[i];
+        const DroneCanParamDescriptor *param = param_at(i);
         const uint8_t name_len = (uint8_t)strlen(param->name);
         const uint16_t entry = (uint16_t)(2U + name_len + blob_entry_length(param));
         if ((uint16_t)(offset + entry) > capacity)
@@ -316,11 +361,11 @@ uint16_t dronecan_params_serialize(uint8_t *buffer, uint16_t capacity)
     }
 
     buffer[0] = DRONECAN_PARAM_BLOB_FORMAT;
-    buffer[1] = (uint8_t)s_count;
+    buffer[1] = (uint8_t)total;
     offset = 2U;
-    for (uint16_t i = 0U; i < s_count; i++)
+    for (uint16_t i = 0U; i < total; i++)
     {
-        const DroneCanParamDescriptor *param = &s_table[i];
+        const DroneCanParamDescriptor *param = param_at(i);
         const uint8_t name_len = (uint8_t)strlen(param->name);
         buffer[offset] = name_len;
         memcpy(&buffer[offset + 1U], param->name, name_len);

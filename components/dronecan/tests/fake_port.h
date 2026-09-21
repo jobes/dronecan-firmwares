@@ -20,10 +20,16 @@ extern const DroneCanPort fake_port;
 extern const DroneCanPort fake_port_without_watchdog;
 /* The same fake without the optional tx completion hook. */
 extern const DroneCanPort fake_port_without_tx_status;
+/* The same fake without the optional data bit rate hook: the data phase cannot be changed. */
+extern const DroneCanPort fake_port_without_data_bitrate;
 extern uint32_t fake_reset_count;
 extern uint32_t fake_watchdog_start_count;
 extern uint32_t fake_watchdog_timeout_ms;
 extern uint32_t fake_watchdog_kick_count;
+/* Highest data bit rate the fake controller accepts; 0 accepts every rate. */
+extern uint32_t fake_data_bitrate_max;
+extern uint32_t fake_data_bitrate_calls;
+extern uint32_t fake_data_bitrate_bps;
 
 void fake_port_reset(void);
 

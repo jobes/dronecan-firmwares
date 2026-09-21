@@ -91,6 +91,14 @@ const DroneCanPort *dronecan_port(void);
 void dronecan_set_canfd(bool enabled);
 bool dronecan_canfd_enabled(void);
 
+/* Bit rate of the CAN FD data phase, in bit/s: what every frame the port sends with bit rate
+ * switching enabled runs at. 0 (the default) puts the data phase back to the arbitration rate.
+ * False when the controller cannot generate that rate (its clock decides, see the port), and
+ * then the rate in force is unchanged. dronecan_init() restores
+ * DRONECAN_CANFD_DATA_BITRATE_DEFAULT. */
+bool dronecan_set_canfd_data_bitrate(uint32_t bitrate_bps);
+uint32_t dronecan_canfd_data_bitrate(void);
+
 int16_t dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t priority,
                            uint8_t *inout_transfer_id, const void *payload, uint16_t payload_len);
 

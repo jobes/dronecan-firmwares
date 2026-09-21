@@ -14,6 +14,11 @@ uint32_t fake_reset_count;
 uint32_t fake_watchdog_start_count;
 uint32_t fake_watchdog_timeout_ms;
 uint32_t fake_watchdog_kick_count;
+/* Data bit rate: the fake controller accepts anything up to this (0 = everything) and keeps the
+ * accepted rate, the way a real clock answers for the rates it can generate. */
+uint32_t fake_data_bitrate_max;
+uint32_t fake_data_bitrate_calls;
+uint32_t fake_data_bitrate_bps;
 
 static DroneCanTxResult fake_tx(const CanardCANFrame *frame)
 {
@@ -78,6 +83,17 @@ static void fake_watchdog_kick(void)
     fake_watchdog_kick_count++;
 }
 
+static bool fake_set_data_bitrate(uint32_t bitrate_bps)
+{
+    fake_data_bitrate_calls++;
+    if ((fake_data_bitrate_max != 0U) && (bitrate_bps > fake_data_bitrate_max))
+    {
+        return false;
+    }
+    fake_data_bitrate_bps = bitrate_bps;
+    return true;
+}
+
 const DroneCanPort fake_port = {
     .init = NULL,
     .tx = fake_tx,
@@ -87,6 +103,7 @@ const DroneCanPort fake_port = {
     .watchdog_init = fake_watchdog_init,
     .watchdog_kick = fake_watchdog_kick,
     .tx_status = fake_tx_status,
+    .set_data_bitrate = fake_set_data_bitrate,
 };
 
 /* A controller that cannot tell what it transmitted. */
@@ -98,6 +115,19 @@ const DroneCanPort fake_port_without_tx_status = {
     .get_unique_id = fake_get_unique_id,
     .watchdog_init = fake_watchdog_init,
     .watchdog_kick = fake_watchdog_kick,
+    .set_data_bitrate = fake_set_data_bitrate,
+};
+
+/* A controller whose data phase bit rate cannot be changed at all (classic only builds). */
+const DroneCanPort fake_port_without_data_bitrate = {
+    .init = NULL,
+    .tx = fake_tx,
+    .micros = fake_micros,
+    .reset = fake_reset,
+    .get_unique_id = fake_get_unique_id,
+    .watchdog_init = fake_watchdog_init,
+    .watchdog_kick = fake_watchdog_kick,
+    .tx_status = fake_tx_status,
 };
 
 const DroneCanPort fake_port_without_watchdog = {
@@ -133,6 +163,9 @@ void fake_port_reset(void)
     fake_watchdog_start_count = 0;
     fake_watchdog_timeout_ms = 0;
     fake_watchdog_kick_count = 0;
+    fake_data_bitrate_max = 0;
+    fake_data_bitrate_calls = 0;
+    fake_data_bitrate_bps = 0;
 }
 
 FakeBus *fake_port_bus(void)

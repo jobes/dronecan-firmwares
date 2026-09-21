@@ -137,6 +137,18 @@
 #error "DRONECAN_CANFD_DEFAULT is 1 but this build has CANARD_ENABLE_CANFD=0"
 #endif
 
+/* CAN FD data phase bit rate in bit/s, see dronecan_set_canfd_data_bitrate(). 0 (the default)
+ * sends the data phase at the arbitration rate, i.e. without bit rate switching. */
+#ifndef DRONECAN_CANFD_DATA_BITRATE_DEFAULT
+#define DRONECAN_CANFD_DATA_BITRATE_DEFAULT 0U
+#endif
+#if DRONECAN_CANFD_DATA_BITRATE_DEFAULT > 16000000U
+#error "DRONECAN_CANFD_DATA_BITRATE_DEFAULT looks like a data phase bit rate in bit/s"
+#endif
+#if defined(CANARD_ENABLE_CANFD) && !CANARD_ENABLE_CANFD && (DRONECAN_CANFD_DATA_BITRATE_DEFAULT != 0U)
+#error "DRONECAN_CANFD_DATA_BITRATE_DEFAULT is set but this build has CANARD_ENABLE_CANFD=0"
+#endif
+
 #if DRONECAN_NODE_ID < 0 || DRONECAN_NODE_ID > 127
 #error "DRONECAN_NODE_ID must be 0 (unset, DNA) or in range 1..127"
 #endif

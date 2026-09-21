@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "dronecan.h"
+#include "dronecan_fdcan_timing.h"
 #include "dronecan_iwdg.h"
 #include "dronecan_unique_id.h"
 #include "fdcan.h"
@@ -78,6 +79,9 @@ static uint32_t s_tx_fifo_depth;
 /* Sticky failing port source line. The watchdog is armed before port_init(), so its
  * failure has to survive the clean status write at the end of port_init(). */
 static uint16_t s_failed_line;
+/* Data phase bit rate in force, 0 = the arbitration rate. Every FD frame the controller sends
+ * gets its BRS bit from this. */
+static uint32_t s_data_bitrate_bps;
 
 /* One reset sets several flags - a cold boot sets PWR and usually PIN as well - so they
  * are read in priority order. Watchdog first (the interesting case), then the rest; PWR
@@ -202,6 +206,105 @@ static void port_init(void)
     port_set_vendor_status(0U);
 }
 
+/* INIT takes a few CAN clock cycles, and a frame already on the wire is finished or dropped
+ * first: the bound is what keeps a sleeping or dead controller from hanging the node. */
+#define FDCAN_INIT_GUARD 200000U
+
+/* DBTP and TDCR are configuration registers: writing them needs INIT + CCE. The trip through
+ * INIT stops the bus, which is the only way to change the data phase of a running node; the Tx
+ * FIFO, the filters and the interrupts are not touched by it. */
+static bool data_bitrate_program(uint32_t dbtp, uint32_t tdcr)
+{
+    FDCAN_GlobalTypeDef *const reg = DRONECAN_FDCAN.Instance;
+
+    SET_BIT(reg->CCCR, FDCAN_CCCR_INIT);
+    for (uint32_t guard = 0U;
+         ((reg->CCCR & FDCAN_CCCR_INIT) == 0U) && (guard < FDCAN_INIT_GUARD); guard++)
+    {
+    }
+    if ((reg->CCCR & FDCAN_CCCR_INIT) == 0U)
+    {
+        /* Sleep or clock stop acknowledge: leave the controller as it was. */
+        CLEAR_BIT(reg->CCCR, FDCAN_CCCR_INIT);
+        return false;
+    }
+
+    SET_BIT(reg->CCCR, FDCAN_CCCR_CCE);
+    reg->DBTP = dbtp;
+    reg->TDCR = tdcr;
+    CLEAR_BIT(reg->CCCR, FDCAN_CCCR_CCE);
+    CLEAR_BIT(reg->CCCR, FDCAN_CCCR_INIT);
+    return true;
+}
+
+/* Kernel clock of FDCAN1, what the bit timing math needs. HAL_RCCEx_GetPeriphCLKFreq() answers
+ * the same number but walks every peripheral of the clock tree (2.6 KB of Debug text here). */
+static uint32_t port_fdcan_clock_hz(void)
+{
+    uint32_t source_hz;
+
+    switch (READ_BIT(RCC->CCIPR2, RCC_CCIPR2_FDCANSEL))
+    {
+    case RCC_FDCANCLKSOURCE_PLL:
+    {
+        /* f(PLLQ) = f(PLL entry) * PLLN / (PLLM * PLLQ) */
+        const uint32_t pllm = ((RCC->PLLCFGR & RCC_PLLCFGR_PLLM) >> RCC_PLLCFGR_PLLM_Pos) + 1U;
+        const uint32_t plln = (RCC->PLLCFGR & RCC_PLLCFGR_PLLN) >> RCC_PLLCFGR_PLLN_Pos;
+        const uint32_t pllq = ((RCC->PLLCFGR & RCC_PLLCFGR_PLLQ) >> RCC_PLLCFGR_PLLQ_Pos) + 1U;
+        const uint32_t entry_hz =
+            (__HAL_RCC_GET_PLL_OSCSOURCE() == RCC_PLLSOURCE_HSE) ? HSE_VALUE : HSI_VALUE;
+
+        source_hz = ((entry_hz / pllm) * plln) / pllq;
+        break;
+    }
+    case RCC_FDCANCLKSOURCE_HSE:
+        source_hz = HSE_VALUE;
+        break;
+    default:
+        source_hz = HAL_RCC_GetPCLK1Freq();
+        break;
+    }
+
+    return source_hz / ((FDCAN_CONFIG->CKDIV & FDCAN_CKDIV_PDIV_Msk) + 1U);
+}
+
+/* Only the rates the clock can divide exactly are accepted, see dronecan_fdcan_timing.h. */
+static bool port_set_data_bitrate(uint32_t bitrate_bps)
+{
+    FDCAN_GlobalTypeDef *const reg = DRONECAN_FDCAN.Instance;
+
+    if (bitrate_bps == 0U)
+    {
+        /* Back to the arbitration rate: the global switch is enough, DBTP is not read while bit
+         * rate switching is off. */
+        CLEAR_BIT(reg->CCCR, FDCAN_CCCR_BRSE);
+        s_data_bitrate_bps = 0U;
+        return true;
+    }
+
+    DroneCanFdcanDataTiming timing;
+    if (!dronecan_fdcan_data_timing(port_fdcan_clock_hz(), bitrate_bps, &timing))
+    {
+        return false;
+    }
+
+    const uint32_t dbtp = (((uint32_t)timing.dbrp - 1U) << FDCAN_DBTP_DBRP_Pos) |
+                          (((uint32_t)timing.dtseg1 - 1U) << FDCAN_DBTP_DTSEG1_Pos) |
+                          (((uint32_t)timing.dtseg2 - 1U) << FDCAN_DBTP_DTSEG2_Pos) |
+                          (((uint32_t)timing.dsjw - 1U) << FDCAN_DBTP_DSJW_Pos) |
+                          ((timing.tdco != 0U) ? FDCAN_DBTP_TDC : 0U);
+    if (!data_bitrate_program(dbtp, (uint32_t)timing.tdco << FDCAN_TDCR_TDCO_Pos))
+    {
+        return false;
+    }
+
+    /* Only now, with DBTP in force: switching before it would put the frames on the bus with
+     * the old data timing. */
+    SET_BIT(reg->CCCR, FDCAN_CCCR_BRSE);
+    s_data_bitrate_bps = bitrate_bps;
+    return true;
+}
+
 static DroneCanTxResult port_tx(const CanardCANFrame *frame)
 {
     if (HAL_FDCAN_GetTxFifoFreeLevel(&DRONECAN_FDCAN) == 0U)
@@ -216,10 +319,12 @@ static DroneCanTxResult port_tx(const CanardCANFrame *frame)
     header.TxFrameType = FDCAN_DATA_FRAME;
     header.DataLength = bytes_to_dlc(frame->data_len);
     header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    header.BitRateSwitch = FDCAN_BRS_OFF;
 #if CANARD_ENABLE_CANFD
+    /* A configured data bit rate switches the data phase of this frame. */
+    header.BitRateSwitch = (s_data_bitrate_bps != 0U) ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
     header.FDFormat = frame->canfd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
 #else
+    header.BitRateSwitch = FDCAN_BRS_OFF;
     header.FDFormat = FDCAN_CLASSIC_CAN;
 #endif
     header.TxEventFifoControl = FDCAN_STORE_TX_EVENTS;
@@ -473,4 +578,5 @@ const DroneCanPort dronecan_port_stm32_fdcan = {
     .watchdog_init = port_watchdog_init,
     .watchdog_kick = port_watchdog_kick,
     .tx_status = port_tx_status,
+    .set_data_bitrate = port_set_data_bitrate,
 };

@@ -8,6 +8,11 @@
 /* uavcan.protocol.param.GetSet carries the name as uint8[<=92]. */
 #define DRONECAN_PARAM_NAME_MAX 92
 
+/* How many tables the registry holds: the firmware's own plus the shared ones, in the order
+ * they were installed. GetSet enumerates them in that order, so a table appended last owns the
+ * highest indices. */
+#define DRONECAN_PARAM_MAX_TABLES 4U
+
 /* Persistent form of the table, see dronecan_params_serialize(). Inside a flash record, which
  * adds the magic, the sequence and the CRC (dronecan_param_store.h). */
 #define DRONECAN_PARAM_BLOB_FORMAT 1U
@@ -65,6 +70,13 @@ typedef struct
 /* The firmware's table. The table must be static, the pointer escapes to the service.
  * Call it before dronecan_init(); NULL clears it. */
 void dronecan_params_install(const DroneCanParamDescriptor *table, uint16_t count);
+
+/* Appends a table after the ones already installed, so a shared set of parameters (the CAN
+ * ones, dronecan_can_params.h) does not have to be copied into every firmware's own table.
+ * install() clears the list and adds its table, so the firmware's table comes first and owns
+ * index 0. At most DRONECAN_PARAM_MAX_TABLES tables, further ones are dropped. */
+void dronecan_params_add(const DroneCanParamDescriptor *table, uint16_t count);
+
 void dronecan_params_set_store(const DroneCanParamStore *store);
 
 /* SAVE needs a store and fails without one; ERASE always succeeds, it puts the defaults
