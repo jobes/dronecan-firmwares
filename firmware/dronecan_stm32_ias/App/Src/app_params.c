@@ -13,9 +13,9 @@
 #define AIRSPEED_OFFSET_MAX_PA 4096.0f
 
 /* Installation error of the pitot tube (position error): the reported airspeed is multiplied by
- * it, 1.0 = trust the sensor. A pitot and a static port that are plumbed the wrong way round read
- * as a negative airspeed, and that is fixed by the plumbing - the sign of the value is never the
- * parameter's business. */
+ * it, 1.0 = trust the sensor. A pitot and a static port that are plumbed the wrong way round need
+ * no correction here - the driver reports the magnitude of the differential pressure, so such a
+ * pair reads the airspeed that belongs to it - and the parameter stays a pure multiplier. */
 #define AIRSPEED_SCALE_DEFAULT 1.0f
 #define AIRSPEED_SCALE_MIN 0.0f
 #define AIRSPEED_SCALE_MAX 2.0f

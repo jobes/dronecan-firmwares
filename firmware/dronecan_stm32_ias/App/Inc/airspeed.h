@@ -8,8 +8,7 @@
 /* One sample, what the publisher of this node needs. */
 typedef struct
 {
-    float airspeed_mps;  /* indicated airspeed, signed: a swapped pitot and static pair, or a
-                            sensor below its zero, reads negative instead of 0 */
+    float airspeed_mps;  /* indicated airspeed, the magnitude of k*sqrt(q): never negative */
     float variance_m2s2; /* 1 sigma of that airspeed, squared */
 } AirspeedSample;
 

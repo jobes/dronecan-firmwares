@@ -129,18 +129,27 @@ a PX4/GCS airspeed node.
   does not talk to the other.
 - Pressure is `raw / K` in Pa, with `K = 2048` for the 2.5 kPa range of `XGZP6897D-2.5-2.5KPA`.
   **P1 is the pitot tube (total pressure), P2 the static port**: a pair plumbed the other way
-  round reads as a **negative** airspeed, not as a plausible 0 m/s, and another range needs
-  another K in `App/Src/airspeed.c`.
+  round measures the same differential pressure with the opposite sign and therefore **reads the
+  same airspeed** - the driver uses the magnitude - and another range needs another K in
+  `App/Src/airspeed.c`.
 - Indicated airspeed is `sqrt(2 q / rho0)` with `rho0 = 1.225 kg/m3`, i.e. the range of the
   sensor is about 230 km/h. The node does not correct for altitude or temperature, so what it
   sends is indicated airspeed, and the consumer does the rest.
-- `App/Src/airspeed.c` runs a conversion every ~26 ms (25 ms of it the conversion time of the
-  oversampling it programs) and hands the newest sample to both publishers.
+- `App/Src/airspeed.c` starts a conversion, waits for the sensor's own status bit to say that the
+  result is ready and hands that sample to the publisher. **The oversampling follows
+  `publish_period_ms`**: the driver picks the highest step whose conversion fits into half of the
+  period - the times in the table were measured on this board (3,2 ms at 256x up to 36,7 ms at
+  32768x, so the default 50 ms runs at 16384x) - and the status bit then confirms the wait, so a
+  step that turns out slower than the table costs a poll instead of a stale reading.
 - `airspeed_offset_pa` (float, Pa, default 0) is subtracted from the measured pressure. A
   differential sensor has a zero error of a few tens of Pa, which is the whole signal at low
   airspeed, so it is a **ground** calibration: cover the pitot tube (and the static port, both
-  ports then see the same air) and set the parameter until the reading sits at 0 m/s. Covering
-  is what makes the true differential pressure known - the reading is then the error itself.
+  ports then see the same air) and set the parameter until the reading sits at 0 m/s. Covering is
+  what makes the true differential pressure known, and that is the whole diagnostic: **whatever the
+  node reports there is a zero error that has not been taken out** - a non zero reading is the
+  sign of trouble, and even its size is in the number, `|error| = (v / 1.2777531)^2`, so 6 m/s on
+  the ground is 22 Pa of it. Nothing is clamped any more, so the negative half of that error shows
+  up as a value instead of being cut off at 0 m/s.
 - `airspeed_scale` (float, default 1.0, 0..2) multiplies the reported airspeed; it is the
   installation error of the tube (its position error, a few percent), and it is calibrated **in
   the air**, against a reference: fly reciprocal headings at the speed of interest, `TAS` is the
@@ -150,9 +159,9 @@ a PX4/GCS airspeed node.
   same on the bench, but only for the sensor and its K, not for the installation. An error that
   depends on the angle of attack - the same tube reads a little differently in a climb, a descent
   and in level flight - is more than one scalar can take out. A pair of ports that is plumbed the
-  wrong way round is not something this can fix either: it reads as a negative airspeed, and the
-  fix is the plumbing. The variance is scaled by `scale^2`, because the spread of the value
-  scales with the value.
+  wrong way round needs no correction from it: the driver reports the magnitude of the differential
+  pressure, so such a pair reads the airspeed that belongs to it. The variance is scaled by
+  `scale^2`, because the spread of the value scales with the value.
 - `indicated_airspeed_variance` (m/s)^2 is estimated from the pressure, not left at 0. The error
   of one sample is the sum (in quadrature) of two parts, `AIRSPEED_ACCURACY_PERCENT` and
   `AIRSPEED_PRESSURE_FLOOR_PA` in `App/Src/airspeed.c`:
@@ -167,14 +176,19 @@ a PX4/GCS airspeed node.
     from ~30 m/s up, which is all a 2.5 % gain error ever leaves. In variance terms: 0.17 at 10 m/s,
     0.10 at 20 m/s (the floor and the gain error are equal there, which is the most accurate absolute
     point), 0.16 at 30 m/s, 0.39 at 50 m/s. A pitot that sees nothing is the case with no reading to
-    scale with (the pressure sits around 0, and the value may be a little negative there), and the
-    floor answers it: a spread of `k*sqrt(floor)`, 2.86 m/s sigma and a variance of 8.2 for the
-    5 Pa the driver assumes.
+    scale with (the pressure sits around 0 and the value around 0 m/s), and the floor answers it: a
+    spread of `k*sqrt(floor)`, 2.86 m/s sigma and a variance of 8.2 for the 5 Pa the driver
+    assumes.
     The datasheet's figure is a total error (linearity, hysteresis, repeatability, temperature) used
     as the 1 sigma of one measurement, so it errs on the safe side. The floor is the one number the
     datasheet does not give - measure it on the bench by watching how much a covered pitot jitters;
     0 makes the accuracy a pure 1.25 % of the airspeed, and 62.5 Pa (the accuracy at the top of the
     2.5 kPa range) makes it the conservative model where low airspeed is hopeless.
+    Measured on this board: **0.33 Pa** of sample-to-sample noise at 4096x, but the zero also
+    **drifts** (~0.5 Pa over seconds; CFSensor's own documentation warns that it walks away after
+    pressure shocks), and 8x more averaging only bought ~1.25x less spread. The spread is drift,
+    not white noise, which is why the 5 Pa the driver assumes is deliberately conservative and why
+    a bigger oversampling is not a cure - re-zeroing is.
     That covered-pitot case is a _live_ sensor; a sensor that stopped answering is silent instead,
     see the next bullet.
 - A sensor that stops answering **stops the traffic**: after 200 ms without a sample the node
