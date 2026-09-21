@@ -174,19 +174,35 @@ void dronecan_param_getset_on_request(CanardInstance *ins, CanardRxTransfer *tra
     /* An unknown parameter answers with an empty value and an empty name. */
     if (param != NULL)
     {
-        fill_value(&s_response.value, param->type, read_value(param));
+        const DroneCanParamValue in_force = read_value(param);
+        fill_value(&s_response.value, param->type, in_force);
         fill_name(param->name);
-        if ((param->flags & DRONECAN_PARAM_FLAG_HAS_DEFAULT) != 0U)
+
+        if ((param->flags & DRONECAN_PARAM_FLAG_READ_ONLY) != 0U)
         {
-            fill_value(&s_response.default_value, param->type, param->default_value);
+            /* A value nobody can change has exactly one possible value, so it is answered as its
+             * own default, minimum and maximum: a client that sees all three equal to the value
+             * knows there is nothing to choose, which is what keeps a user from trying to set a
+             * value that belongs to the firmware. The default the descriptor carries stays what
+             * ERASE restores. */
+            fill_value(&s_response.default_value, param->type, in_force);
+            fill_bound(&s_response.min_value, param, in_force);
+            fill_bound(&s_response.max_value, param, in_force);
         }
-        if ((param->flags & DRONECAN_PARAM_FLAG_HAS_MIN) != 0U)
+        else
         {
-            fill_bound(&s_response.min_value, param, param->min_value);
-        }
-        if ((param->flags & DRONECAN_PARAM_FLAG_HAS_MAX) != 0U)
-        {
-            fill_bound(&s_response.max_value, param, param->max_value);
+            if ((param->flags & DRONECAN_PARAM_FLAG_HAS_DEFAULT) != 0U)
+            {
+                fill_value(&s_response.default_value, param->type, param->default_value);
+            }
+            if ((param->flags & DRONECAN_PARAM_FLAG_HAS_MIN) != 0U)
+            {
+                fill_bound(&s_response.min_value, param, param->min_value);
+            }
+            if ((param->flags & DRONECAN_PARAM_FLAG_HAS_MAX) != 0U)
+            {
+                fill_bound(&s_response.max_value, param, param->max_value);
+            }
         }
     }
 

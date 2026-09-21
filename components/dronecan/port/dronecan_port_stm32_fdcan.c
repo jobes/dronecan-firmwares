@@ -210,10 +210,10 @@ static void port_init(void)
  * first: the bound is what keeps a sleeping or dead controller from hanging the node. */
 #define FDCAN_INIT_GUARD 200000U
 
-/* DBTP and TDCR are configuration registers: writing them needs INIT + CCE. The trip through
- * INIT stops the bus, which is the only way to change the data phase of a running node; the Tx
- * FIFO, the filters and the interrupts are not touched by it. */
-static bool data_bitrate_program(uint32_t dbtp, uint32_t tdcr)
+/* NBTP, DBTP and TDCR are configuration registers: writing them needs INIT + CCE. The trip
+ * through INIT stops the bus, which is the only way to change the timings of a running node;
+ * the Tx FIFO, the filters and the interrupts are not touched by it. */
+static bool config_enter(void)
 {
     FDCAN_GlobalTypeDef *const reg = DRONECAN_FDCAN.Instance;
 
@@ -230,11 +230,15 @@ static bool data_bitrate_program(uint32_t dbtp, uint32_t tdcr)
     }
 
     SET_BIT(reg->CCCR, FDCAN_CCCR_CCE);
-    reg->DBTP = dbtp;
-    reg->TDCR = tdcr;
+    return true;
+}
+
+static void config_leave(void)
+{
+    FDCAN_GlobalTypeDef *const reg = DRONECAN_FDCAN.Instance;
+
     CLEAR_BIT(reg->CCCR, FDCAN_CCCR_CCE);
     CLEAR_BIT(reg->CCCR, FDCAN_CCCR_INIT);
-    return true;
 }
 
 /* Kernel clock of FDCAN1, what the bit timing math needs. HAL_RCCEx_GetPeriphCLKFreq() answers
@@ -268,6 +272,49 @@ static uint32_t port_fdcan_clock_hz(void)
     return source_hz / ((FDCAN_CONFIG->CKDIV & FDCAN_CKDIV_PDIV_Msk) + 1U);
 }
 
+/* The arbitration rate, the rate the node's own attempts to be heard run at (see
+ * dronecan_can_bitrate.h). A rate the controller's clock cannot divide exactly is refused: the
+ * whole bus shares one timing, so a rounded one is not "close enough", it is a different bus.
+ *
+ * A wrong rate drives TEC to 248 and the hardware sets CCCR.INIT on the way into bus-off, with
+ * the request that failed still pending. Both are dealt with here, because the caller switches
+ * the rate to try the next one: a request that is still pending would be the next attempt's
+ * frame, and a controller left in INIT would not transmit at all. Leaving INIT puts it back on
+ * the bus, and it is accepted again after the 129 x 11 recessive bits a bus-off recovery needs,
+ * which an idle bus provides right away. */
+static bool port_set_bitrate(uint32_t bitrate_bps)
+{
+    FDCAN_GlobalTypeDef *const reg = DRONECAN_FDCAN.Instance;
+
+    DroneCanFdcanNominalTiming timing;
+    if (!dronecan_fdcan_nominal_timing(port_fdcan_clock_hz(), bitrate_bps, &timing))
+    {
+        return false;
+    }
+
+    const uint32_t nbtp = (((uint32_t)timing.nbrp - 1U) << FDCAN_NBTP_NBRP_Pos) |
+                          (((uint32_t)timing.ntseg1 - 1U) << FDCAN_NBTP_NTSEG1_Pos) |
+                          (((uint32_t)timing.ntseg2 - 1U) << FDCAN_NBTP_NTSEG2_Pos) |
+                          (((uint32_t)timing.nsjw - 1U) << FDCAN_NBTP_NSJW_Pos);
+
+    if (!config_enter())
+    {
+        return false;
+    }
+
+    /* Cancel whatever the previous rate left in the Tx FIFO, and wait for it: the transfer
+     * behind such a frame is retried by the layer that asked for it. */
+    reg->TXBCR = FDCAN_TXBCR_CR_Msk;
+    for (uint32_t guard = 0U;
+         ((reg->TXBRP & FDCAN_TXBRP_TRP_Msk) != 0U) && (guard < FDCAN_INIT_GUARD); guard++)
+    {
+    }
+
+    reg->NBTP = nbtp;
+    config_leave();
+    return true;
+}
+
 /* Only the rates the clock can divide exactly are accepted, see dronecan_fdcan_timing.h. */
 static bool port_set_data_bitrate(uint32_t bitrate_bps)
 {
@@ -293,10 +340,14 @@ static bool port_set_data_bitrate(uint32_t bitrate_bps)
                           (((uint32_t)timing.dtseg2 - 1U) << FDCAN_DBTP_DTSEG2_Pos) |
                           (((uint32_t)timing.dsjw - 1U) << FDCAN_DBTP_DSJW_Pos) |
                           ((timing.tdco != 0U) ? FDCAN_DBTP_TDC : 0U);
-    if (!data_bitrate_program(dbtp, (uint32_t)timing.tdco << FDCAN_TDCR_TDCO_Pos))
+    if (!config_enter())
     {
         return false;
     }
+
+    reg->DBTP = dbtp;
+    reg->TDCR = (uint32_t)timing.tdco << FDCAN_TDCR_TDCO_Pos;
+    config_leave();
 
     /* Only now, with DBTP in force: switching before it would put the frames on the bus with
      * the old data timing. */
@@ -579,4 +630,5 @@ const DroneCanPort dronecan_port_stm32_fdcan = {
     .watchdog_kick = port_watchdog_kick,
     .tx_status = port_tx_status,
     .set_data_bitrate = port_set_data_bitrate,
+    .set_bitrate = port_set_bitrate,
 };

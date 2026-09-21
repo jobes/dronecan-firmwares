@@ -3,23 +3,24 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Data phase bit timing of an M_CAN / FDCAN, no HAL and no register access, so the host tests
- * can pin it:
+/* Bit timing of an M_CAN / FDCAN, no HAL and no register access, so the host tests can pin it.
+ * Two of them: the arbitration phase every node on the bus has to agree on (a classic CAN
+ * timing), and the CAN FD data phase, which is this node's own business.
  *
- *   bit rate     = clock / (dbrp * (1 + dtseg1 + dtseg2))
- *   sample point = (1 + dtseg1) / (1 + dtseg1 + dtseg2)
+ *   bit rate     = clock / (prescaler * (1 + tseg1 + tseg2))
+ *   sample point = (1 + tseg1) / (1 + tseg1 + tseg2)
  *
  * A clock that cannot divide the requested rate exactly has to refuse it instead of rounding:
- * the data phase runs at the rate every node on the bus was configured for. 5 Mbit/s from a
- * 64 MHz clock would be 12.8 quanta per bit, i.e. 4.92 or 5.33 Mbit/s, which no peer tolerates.
+ * a bus runs at the rate every node on it was configured for. 5 Mbit/s from a 64 MHz clock
+ * would be 12.8 quanta per bit, i.e. 4.92 or 5.33 Mbit/s, which no peer tolerates.
  *
  * Register values are 1 based, i.e. the caller writes (value - 1). */
 
-#define DRONECAN_FDCAN_DBRP_MAX 32U   /* DBTP.DBRP */
-#define DRONECAN_FDCAN_DTSEG1_MAX 32U /* DBTP.DTSEG1 */
-#define DRONECAN_FDCAN_DTSEG2_MAX 16U /* DBTP.DTSEG2 */
-#define DRONECAN_FDCAN_QUANTA_MIN 3U  /* 1 + dtseg1 + dtseg2 */
-#define DRONECAN_FDCAN_QUANTA_MAX 49U
+#define DRONECAN_FDCAN_DBRP_MAX 32U       /* DBTP.DBRP */
+#define DRONECAN_FDCAN_DTSEG1_MAX 32U     /* DBTP.DTSEG1 */
+#define DRONECAN_FDCAN_DTSEG2_MAX 16U     /* DBTP.DTSEG2 */
+#define DRONECAN_FDCAN_DATA_QUANTA_MIN 3U /* 1 + dtseg1 + dtseg2 */
+#define DRONECAN_FDCAN_DATA_QUANTA_MAX 49U
 
 /* The data phase samples closer to the middle of the bit than the 87.5 % classic CAN uses: FD
  * transceivers are built for 70..80 %, and the phase buffer that is left is what the sample
@@ -62,7 +63,7 @@ static inline bool dronecan_fdcan_data_timing(uint32_t clock_hz, uint32_t bitrat
         }
 
         const uint32_t quanta = clock_hz / divisor;
-        if ((quanta < DRONECAN_FDCAN_QUANTA_MIN) || (quanta > DRONECAN_FDCAN_QUANTA_MAX))
+        if ((quanta < DRONECAN_FDCAN_DATA_QUANTA_MIN) || (quanta > DRONECAN_FDCAN_DATA_QUANTA_MAX))
         {
             continue;
         }
@@ -90,6 +91,90 @@ static inline bool dronecan_fdcan_data_timing(uint32_t clock_hz, uint32_t bitrat
         /* The transmitter delay measurement needs the data prescaler at 1 (or the offset is
          * meaningless), so only the first pass of the loop above is worth enabling it for. */
         out->tdco = (dbrp == 1U) ? DRONECAN_FDCAN_TDCO_QUANTA : 0U;
+        return true;
+    }
+
+    return false;
+}
+
+/* ------------------------------------------------------------------ arbitration phase ------ */
+
+/* The arbitration phase is classic CAN, so the sample point is the 87.5 % every node on such a
+ * bus is built for (the CAN FD data phase samples at 75 %, see above). The register fields are
+ * much wider than the data phase's, which is what lets one clock divide the whole set 125 kbit/s
+ * to 1 Mbit/s exactly instead of stepping the prescaler into a rounding error. */
+
+#define DRONECAN_FDCAN_NBRP_MAX 512U   /* NBTP.NBRP */
+#define DRONECAN_FDCAN_NTSEG1_MAX 256U /* NBTP.NTSEG1 */
+#define DRONECAN_FDCAN_NTSEG2_MAX 128U /* NBTP.NTSEG2 */
+/* A bit of 3 quanta is legal in the register and unusable on a bus: the oscillator tolerance
+ * and the re-synchronization have nothing to work with. The whole point of the wide fields
+ * above is that a real clock never has to go there. */
+#define DRONECAN_FDCAN_NOMINAL_QUANTA_MIN 8U
+#define DRONECAN_FDCAN_NOMINAL_QUANTA_MAX \
+    (1U + DRONECAN_FDCAN_NTSEG1_MAX + DRONECAN_FDCAN_NTSEG2_MAX)
+/* Re-synchronization, in quanta, never more than the phase segment. Two quanta is the classic
+ * CAN value at the rates this is used for, and it is what the FDCAN init of this board asks for:
+ * the standard 1 Mbit/s therefore comes out as the very same NBTP the board boots with. */
+#define DRONECAN_FDCAN_NSJW_QUANTA 2U
+
+/* The 12.5 % of the bit that phase segment 2 takes at the classic sample point. */
+#define DRONECAN_FDCAN_NTSEG2_SHARE 8U
+
+typedef struct
+{
+    uint16_t nbrp;   /* 1..512 */
+    uint16_t ntseg1; /* 1..256 */
+    uint16_t ntseg2; /* 1..128 */
+    uint16_t nsjw;   /* 1..128 */
+} DroneCanFdcanNominalTiming;
+
+/* Timing for bitrate_bps on a controller clocked at clock_hz, or false when that clock cannot
+ * produce the rate. The smallest prescaler whose two segments still fit wins, i.e. the timing
+ * closest to the register limits and therefore the sample point closest to 87.5 %: a low rate
+ * has more quanta per bit than phase segment 2 can hold, and the prescaler steps up until it
+ * fits. A rate the clock cannot divide exactly falls through the loop and is refused. */
+static inline bool dronecan_fdcan_nominal_timing(uint32_t clock_hz, uint32_t bitrate_bps,
+                                                 DroneCanFdcanNominalTiming *out)
+{
+    if ((out == NULL) || (clock_hz == 0U) || (bitrate_bps == 0U))
+    {
+        return false;
+    }
+
+    for (uint32_t nbrp = 1U; nbrp <= DRONECAN_FDCAN_NBRP_MAX; nbrp++)
+    {
+        const uint32_t divisor = nbrp * bitrate_bps;
+        if ((clock_hz % divisor) != 0U)
+        {
+            continue;
+        }
+
+        const uint32_t quanta = clock_hz / divisor;
+        if ((quanta < DRONECAN_FDCAN_NOMINAL_QUANTA_MIN) ||
+            (quanta > DRONECAN_FDCAN_NOMINAL_QUANTA_MAX))
+        {
+            continue;
+        }
+
+        /* Rounded to the closest whole quantum; quanta is at least 8 here, so this is never 0. */
+        uint32_t ntseg2 = (quanta + (DRONECAN_FDCAN_NTSEG2_SHARE / 2U)) / DRONECAN_FDCAN_NTSEG2_SHARE;
+        if (ntseg2 > DRONECAN_FDCAN_NTSEG2_MAX)
+        {
+            continue;
+        }
+
+        const uint32_t ntseg1 = quanta - 1U - ntseg2;
+        if ((ntseg1 < 1U) || (ntseg1 > DRONECAN_FDCAN_NTSEG1_MAX))
+        {
+            continue;
+        }
+
+        out->nbrp = (uint16_t)nbrp;
+        out->ntseg1 = (uint16_t)ntseg1;
+        out->ntseg2 = (uint16_t)ntseg2;
+        out->nsjw = (uint16_t)((ntseg2 < DRONECAN_FDCAN_NSJW_QUANTA) ? ntseg2
+                                                                     : DRONECAN_FDCAN_NSJW_QUANTA);
         return true;
     }
 

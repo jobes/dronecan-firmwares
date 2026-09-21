@@ -8,8 +8,8 @@
 /* Mbit/s, the unit a CAN FD data phase is quoted in: 0/1/2/4/5. The range is the whole set a
  * transceiver can be wired for; whether the controller's clock can generate one is the port's
  * answer, not a range. */
-#define CANFD_BITRATE_MIN_MBPS 0
-#define CANFD_BITRATE_MAX_MBPS 5
+#define CANFD_DATA_BITRATE_MIN_MBPS 0
+#define CANFD_DATA_BITRATE_MAX_MBPS 5
 
 static bool s_canfd = (DRONECAN_CANFD_DEFAULT != 0);
 static int32_t s_canfd_bitrate_mbps = (int32_t)(DRONECAN_CANFD_DATA_BITRATE_DEFAULT / 1000000U);
@@ -34,7 +34,7 @@ static void on_canfd_bitrate_change(void)
 
 static const DroneCanParamDescriptor s_can_params[] = {
     {
-        .name = "canfd",
+        .name = "canfd_enabled",
         .type = DRONECAN_PARAM_BOOL,
         .flags = DRONECAN_PARAM_FLAG_HAS_DEFAULT,
         .default_value = {.boolean = (DRONECAN_CANFD_DEFAULT != 0)},
@@ -42,13 +42,15 @@ static const DroneCanParamDescriptor s_can_params[] = {
         .on_change = on_canfd_change,
     },
     {
-        .name = "canfd_bitrate",
+        /* The data phase of CAN FD, not the rate of the bus: the arbitration phase rate is the
+         * one the node detects itself (dronecan_can_bitrate.h). */
+        .name = "canfd_data_bitrate_mbps",
         .type = DRONECAN_PARAM_INT,
         .flags = DRONECAN_PARAM_FLAG_HAS_DEFAULT | DRONECAN_PARAM_FLAG_HAS_MIN |
                  DRONECAN_PARAM_FLAG_HAS_MAX,
         .default_value = {.integer = (int32_t)(DRONECAN_CANFD_DATA_BITRATE_DEFAULT / 1000000U)},
-        .min_value = {.integer = CANFD_BITRATE_MIN_MBPS},
-        .max_value = {.integer = CANFD_BITRATE_MAX_MBPS},
+        .min_value = {.integer = CANFD_DATA_BITRATE_MIN_MBPS},
+        .max_value = {.integer = CANFD_DATA_BITRATE_MAX_MBPS},
         .value = &s_canfd_bitrate_mbps,
         .on_change = on_canfd_bitrate_change,
     },

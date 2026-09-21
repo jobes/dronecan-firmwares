@@ -22,6 +22,9 @@ extern const DroneCanPort fake_port_without_watchdog;
 extern const DroneCanPort fake_port_without_tx_status;
 /* The same fake without the optional data bit rate hook: the data phase cannot be changed. */
 extern const DroneCanPort fake_port_without_data_bitrate;
+/* The same fake without the optional arbitration bit rate hook: the bit rate detection has no
+ * way to programme a rate and leaves the one the controller was initialized with alone. */
+extern const DroneCanPort fake_port_without_bitrate;
 extern uint32_t fake_reset_count;
 extern uint32_t fake_watchdog_start_count;
 extern uint32_t fake_watchdog_timeout_ms;
@@ -30,6 +33,22 @@ extern uint32_t fake_watchdog_kick_count;
 extern uint32_t fake_data_bitrate_max;
 extern uint32_t fake_data_bitrate_calls;
 extern uint32_t fake_data_bitrate_bps;
+
+/* Arbitration bit rate: the fake controller accepts anything up to this (0 = everything) and
+ * keeps the rate it accepted, the way a real clock answers for the rates it can generate. */
+extern uint32_t fake_bitrate_max;
+extern uint32_t fake_bitrate_calls;
+extern uint32_t fake_bitrate_bps;
+
+/* A bus with a rate of its own: a frame is then only acknowledged while the controller is
+ * programmed with that rate, and one that is not acknowledged never completes - exactly what a
+ * controller at the wrong rate runs into. 0 (the default) is the old fake, i.e. a bus that
+ * completes everything the controller accepts. */
+void fake_port_set_bus_bitrate(uint32_t bitrate_bps);
+
+/* One frame the node receives, the way its controller would hand it over: the caller decides
+ * when the bus carries one, and at what rate it was programmed at that moment. */
+void fake_port_inject_rx(uint32_t id, const uint8_t *data, uint8_t len);
 
 void fake_port_reset(void);
 

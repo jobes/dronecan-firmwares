@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "dronecan.h"
+
 static FakeBus s_bus;
 static uint64_t s_time_us;
 static bool s_force_tx;
@@ -9,6 +11,7 @@ static DroneCanTxResult s_forced_result;
 static uint32_t s_completed;
 static uint32_t s_pending;
 static bool s_stall_completions;
+static uint32_t s_bus_bitrate;
 
 uint32_t fake_reset_count;
 uint32_t fake_watchdog_start_count;
@@ -19,6 +22,10 @@ uint32_t fake_watchdog_kick_count;
 uint32_t fake_data_bitrate_max;
 uint32_t fake_data_bitrate_calls;
 uint32_t fake_data_bitrate_bps;
+/* Arbitration bit rate, same contract. */
+uint32_t fake_bitrate_max;
+uint32_t fake_bitrate_calls;
+uint32_t fake_bitrate_bps;
 
 static DroneCanTxResult fake_tx(const CanardCANFrame *frame)
 {
@@ -29,6 +36,14 @@ static DroneCanTxResult fake_tx(const CanardCANFrame *frame)
     if (s_bus.count >= FAKE_BUS_CAPACITY)
     {
         return DRONECAN_TX_ERROR;
+    }
+
+    /* Nobody on a bus with a rate of its own hears a frame timed for another one, so nothing
+     * acknowledges it and the controller holds on to it instead of completing it. */
+    if ((s_bus_bitrate != 0U) && (fake_bitrate_bps != s_bus_bitrate))
+    {
+        s_pending++;
+        return DRONECAN_TX_OK;
     }
 
     s_bus.frames[s_bus.count] = *frame;
@@ -94,6 +109,17 @@ static bool fake_set_data_bitrate(uint32_t bitrate_bps)
     return true;
 }
 
+static bool fake_set_bitrate(uint32_t bitrate_bps)
+{
+    fake_bitrate_calls++;
+    if ((fake_bitrate_max != 0U) && (bitrate_bps > fake_bitrate_max))
+    {
+        return false;
+    }
+    fake_bitrate_bps = bitrate_bps;
+    return true;
+}
+
 const DroneCanPort fake_port = {
     .init = NULL,
     .tx = fake_tx,
@@ -104,6 +130,7 @@ const DroneCanPort fake_port = {
     .watchdog_kick = fake_watchdog_kick,
     .tx_status = fake_tx_status,
     .set_data_bitrate = fake_set_data_bitrate,
+    .set_bitrate = fake_set_bitrate,
 };
 
 /* A controller that cannot tell what it transmitted. */
@@ -128,6 +155,19 @@ const DroneCanPort fake_port_without_data_bitrate = {
     .watchdog_init = fake_watchdog_init,
     .watchdog_kick = fake_watchdog_kick,
     .tx_status = fake_tx_status,
+};
+
+/* A controller whose arbitration bit rate cannot be changed: nothing to hunt the bus with. */
+const DroneCanPort fake_port_without_bitrate = {
+    .init = NULL,
+    .tx = fake_tx,
+    .micros = fake_micros,
+    .reset = fake_reset,
+    .get_unique_id = fake_get_unique_id,
+    .watchdog_init = fake_watchdog_init,
+    .watchdog_kick = fake_watchdog_kick,
+    .tx_status = fake_tx_status,
+    .set_data_bitrate = fake_set_data_bitrate,
 };
 
 const DroneCanPort fake_port_without_watchdog = {
@@ -166,6 +206,29 @@ void fake_port_reset(void)
     fake_data_bitrate_max = 0;
     fake_data_bitrate_calls = 0;
     fake_data_bitrate_bps = 0;
+    fake_bitrate_max = 0;
+    fake_bitrate_calls = 0;
+    fake_bitrate_bps = 0;
+    s_bus_bitrate = 0U;
+}
+
+void fake_port_set_bus_bitrate(uint32_t bitrate_bps)
+{
+    s_bus_bitrate = bitrate_bps;
+}
+
+void fake_port_inject_rx(uint32_t id, const uint8_t *data, uint8_t len)
+{
+    CanardCANFrame frame;
+
+    memset(&frame, 0, sizeof(frame));
+    frame.id = (id & CANARD_CAN_EXT_ID_MASK) | CANARD_CAN_FRAME_EFF;
+    frame.data_len = len;
+    if (len > 0U)
+    {
+        memcpy(frame.data, data, len);
+    }
+    (void)dronecan_rx_push_from_isr(&frame);
 }
 
 FakeBus *fake_port_bus(void)

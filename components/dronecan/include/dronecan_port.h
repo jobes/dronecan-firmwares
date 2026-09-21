@@ -48,4 +48,12 @@ typedef struct
      * then it has to have left the previous one in force. Without this hook a node cannot
      * change its data phase bit rate: dronecan_set_canfd_data_bitrate() always fails. */
     bool (*set_data_bitrate)(uint32_t bitrate_bps);
+
+    /* Optional (NULL allowed). Programs the arbitration phase bit rate, in bit/s, on a started
+     * controller, and has to leave it able to transmit at the new rate: the bit rate detection
+     * (dronecan_can_bitrate.h) switches it while frames of the previous attempt are still
+     * pending, and an attempt that cannot transmit proves nothing. False when the clock cannot
+     * generate the rate, and then the previous one has to be left in force. Without this hook
+     * the node runs at the rate its init() programmed. */
+    bool (*set_bitrate)(uint32_t bitrate_bps);
 } DroneCanPort;

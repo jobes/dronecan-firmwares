@@ -125,10 +125,13 @@ static bool write_allowed(const DroneCanParamDescriptor *param)
     return (param != NULL) && ((param->flags & DRONECAN_PARAM_FLAG_READ_ONLY) == 0U);
 }
 
-bool dronecan_param_set_real(const DroneCanParamDescriptor *param, float value)
+/* The writers below are the service's write path without the read only check: they are what the
+ * setter of a writable parameter and the restore of any parameter go through, so a read only
+ * value can come back from the store while no client can ever change it. The caller has a
+ * descriptor in hand, so param is never NULL here. */
+static bool param_write_real(const DroneCanParamDescriptor *param, float value)
 {
-    if (!write_allowed(param) || (param->type != DRONECAN_PARAM_REAL) ||
-        !number_in_range(param, value, 0, true))
+    if ((param->type != DRONECAN_PARAM_REAL) || !number_in_range(param, value, 0, true))
     {
         return false;
     }
@@ -140,10 +143,9 @@ bool dronecan_param_set_real(const DroneCanParamDescriptor *param, float value)
     return true;
 }
 
-bool dronecan_param_set_int(const DroneCanParamDescriptor *param, int32_t value)
+static bool param_write_int(const DroneCanParamDescriptor *param, int32_t value)
 {
-    if (!write_allowed(param) || (param->type != DRONECAN_PARAM_INT) ||
-        !number_in_range(param, 0.0f, value, false))
+    if ((param->type != DRONECAN_PARAM_INT) || !number_in_range(param, 0.0f, value, false))
     {
         return false;
     }
@@ -155,9 +157,9 @@ bool dronecan_param_set_int(const DroneCanParamDescriptor *param, int32_t value)
     return true;
 }
 
-bool dronecan_param_set_bool(const DroneCanParamDescriptor *param, bool value)
+static bool param_write_bool(const DroneCanParamDescriptor *param, bool value)
 {
-    if (!write_allowed(param) || (param->type != DRONECAN_PARAM_BOOL))
+    if (param->type != DRONECAN_PARAM_BOOL)
     {
         return false;
     }
@@ -169,11 +171,9 @@ bool dronecan_param_set_bool(const DroneCanParamDescriptor *param, bool value)
     return true;
 }
 
-bool dronecan_param_set_string(const DroneCanParamDescriptor *param, const char *text,
-                               uint8_t len)
+static bool param_write_string(const DroneCanParamDescriptor *param, const char *text, uint8_t len)
 {
-    if (!write_allowed(param) || (param->type != DRONECAN_PARAM_STRING) || (text == NULL) ||
-        (len > param->string_capacity))
+    if ((param->type != DRONECAN_PARAM_STRING) || (text == NULL) || (len > param->string_capacity))
     {
         return false;
     }
@@ -185,6 +185,26 @@ bool dronecan_param_set_string(const DroneCanParamDescriptor *param, const char 
         param->on_change();
     }
     return true;
+}
+
+bool dronecan_param_set_real(const DroneCanParamDescriptor *param, float value)
+{
+    return write_allowed(param) && param_write_real(param, value);
+}
+
+bool dronecan_param_set_int(const DroneCanParamDescriptor *param, int32_t value)
+{
+    return write_allowed(param) && param_write_int(param, value);
+}
+
+bool dronecan_param_set_bool(const DroneCanParamDescriptor *param, bool value)
+{
+    return write_allowed(param) && param_write_bool(param, value);
+}
+
+bool dronecan_param_set_string(const DroneCanParamDescriptor *param, const char *text, uint8_t len)
+{
+    return write_allowed(param) && param_write_string(param, text, len);
 }
 
 void dronecan_params_reset_defaults(void)
@@ -417,21 +437,21 @@ bool dronecan_params_deserialize(const uint8_t *buffer, uint16_t length)
             {
                 float stored;
                 memcpy(&stored, value, sizeof(stored));
-                (void)dronecan_param_set_real(param, stored);
+                (void)param_write_real(param, stored);
                 break;
             }
             case DRONECAN_PARAM_INT:
             {
                 int32_t stored;
                 memcpy(&stored, value, sizeof(stored));
-                (void)dronecan_param_set_int(param, stored);
+                (void)param_write_int(param, stored);
                 break;
             }
             case DRONECAN_PARAM_BOOL:
-                (void)dronecan_param_set_bool(param, value[0] != 0U);
+                (void)param_write_bool(param, value[0] != 0U);
                 break;
             case DRONECAN_PARAM_STRING:
-                (void)dronecan_param_set_string(param, (const char *)&value[1], value[0]);
+                (void)param_write_string(param, (const char *)&value[1], value[0]);
                 break;
             default:
                 break;

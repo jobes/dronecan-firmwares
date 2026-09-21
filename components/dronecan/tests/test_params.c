@@ -71,6 +71,7 @@ static int32_t s_gain;
 static bool s_enable;
 static char s_label[32];
 static char s_serial[8];
+static int32_t s_readonly_int;
 static float s_unbounded;
 
 static uint32_t s_rate_changes;
@@ -138,6 +139,17 @@ static const DroneCanParamDescriptor s_params[] = {
         .type = DRONECAN_PARAM_REAL,
         .value = &s_unbounded,
     },
+    {
+        /* Read only, and the response reports the value as the default, the minimum and the
+         * maximum as well, so a client sees there is nothing to choose. No range here on purpose:
+         * the store has to be able to restore any value the firmware found (see the read only
+         * parameter of the bit rate detection). The default below is only what ERASE restores. */
+        .name = "readonly_int",
+        .type = DRONECAN_PARAM_INT,
+        .flags = DRONECAN_PARAM_FLAG_READ_ONLY | DRONECAN_PARAM_FLAG_HAS_DEFAULT,
+        .default_value = {.integer = 1234},
+        .value = &s_readonly_int,
+    },
 };
 
 #define PARAM_COUNT ((uint16_t)(sizeof(s_params) / sizeof(s_params[0])))
@@ -195,6 +207,7 @@ static void setup(void)
     s_enable = true;
     strcpy(s_label, "before");
     strcpy(s_serial, SERIAL_READ_ONLY);
+    s_readonly_int = 42;
     s_unbounded = 0.0f;
     s_rate_changes = 0;
     s_enable_changes = 0;
@@ -641,6 +654,42 @@ static void test_read_only_set_is_refused(void)
     TEST_ASSERT_EQUAL_UINT8_ARRAY(SERIAL_READ_ONLY, s_getset.value.string_value.data, 3U);
 }
 
+/* A value nobody can change has exactly one possible value, so the response carries it as the
+ * default, the minimum and the maximum as well: that is what tells a client there is nothing to
+ * choose, and it is why a read only parameter needs no range of its own. The descriptor's default
+ * is a different thing - it is what ERASE restores. */
+static void test_read_only_response_repeats_the_value_as_its_range(void)
+{
+    boot_node(false);
+    struct uavcan_protocol_param_GetSetRequest request = request_by_name("readonly_int");
+    request.value.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE;
+    request.value.integer_value = 5;
+    send_getset(&request, false);
+    pump_to_peer(8U);
+
+    TEST_ASSERT_TRUE(s_got_getset);
+    /* The write was refused... */
+    TEST_ASSERT_EQUAL_INT32(42, s_readonly_int);
+
+    TEST_ASSERT_EQUAL_INT(UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE, s_getset.value.union_tag);
+    TEST_ASSERT_EQUAL_INT64(42, s_getset.value.integer_value);
+
+    TEST_ASSERT_EQUAL_INT(UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE,
+                          s_getset.default_value.union_tag);
+    TEST_ASSERT_EQUAL_INT64(42, s_getset.default_value.integer_value);
+
+    TEST_ASSERT_EQUAL_INT(UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_INTEGER_VALUE,
+                          s_getset.min_value.union_tag);
+    TEST_ASSERT_EQUAL_INT64(42, s_getset.min_value.integer_value);
+    TEST_ASSERT_EQUAL_INT(UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_INTEGER_VALUE,
+                          s_getset.max_value.union_tag);
+    TEST_ASSERT_EQUAL_INT64(42, s_getset.max_value.integer_value);
+
+    /* ... and the value in force is the range, not the descriptor's default. */
+    dronecan_params_reset_defaults();
+    TEST_ASSERT_EQUAL_INT32(1234, s_readonly_int);
+}
+
 static void test_canfd_request_is_answered_with_canfd(void)
 {
     boot_node(true);
@@ -918,6 +967,24 @@ static void test_deserialize_keeps_the_value_it_cannot_accept(void)
     TEST_ASSERT_EQUAL_INT32(7, s_gain);
 }
 
+/* A read only parameter is storage the firmware owns: the store restores it, which is what makes
+ * it usable for a value the firmware itself found (dronecan_can_bitrate.h keeps the detected CAN
+ * bit rate in one), while the service still refuses every write to it. */
+static void test_deserialize_restores_a_read_only_parameter(void)
+{
+    setup();
+    const uint8_t text[4] = {3U, 'n', 'e', 'w'};
+
+    uint16_t offset = blob_begin();
+    offset = blob_add(offset, "serial", DRONECAN_PARAM_STRING, text, sizeof(text));
+
+    TEST_ASSERT_TRUE(dronecan_params_deserialize(s_blob, offset));
+    TEST_ASSERT_EQUAL_STRING("new", s_serial);
+
+    TEST_ASSERT_FALSE(dronecan_param_set_string(dronecan_param_by_name("serial", 6U), "x", 1U));
+    TEST_ASSERT_EQUAL_STRING("new", s_serial);
+}
+
 /* ------------------------------------------------------- reference vectors */
 
 /* Anything but the decoder's own encoder: the python payload goes in as it is. */
@@ -1097,6 +1164,7 @@ int main(void)
     RUN_TEST(test_set_out_of_range_answers_the_current_value);
     RUN_TEST(test_set_with_a_foreign_type_is_ignored);
     RUN_TEST(test_read_only_set_is_refused);
+    RUN_TEST(test_read_only_response_repeats_the_value_as_its_range);
     RUN_TEST(test_an_indexed_request_never_writes);
     RUN_TEST(test_canfd_request_is_answered_with_canfd);
     RUN_TEST(test_canfd_response_bytes_match_the_reference);
@@ -1110,6 +1178,7 @@ int main(void)
     RUN_TEST(test_deserialize_refuses_a_damaged_blob);
     RUN_TEST(test_deserialize_skips_unknown_names_and_foreign_types);
     RUN_TEST(test_deserialize_keeps_the_value_it_cannot_accept);
+    RUN_TEST(test_deserialize_restores_a_read_only_parameter);
     RUN_TEST(test_reference_requests_are_decoded);
     RUN_TEST(test_reference_get_request_answers_every_field);
     RUN_TEST(test_reference_vectors_round_trip);

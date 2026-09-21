@@ -9,10 +9,10 @@
  * does it. No transport is needed: every write goes through the same setters the GetSet service
  * calls, and what a refused write leaves in force is the value the service then answers. */
 
-#define CANFD_NAME "canfd"
-#define CANFD_NAME_LEN 5U
-#define CANFD_BITRATE_NAME "canfd_bitrate"
-#define CANFD_BITRATE_NAME_LEN 13U
+#define CANFD_NAME "canfd_enabled"
+#define CANFD_NAME_LEN 13U
+#define CANFD_BITRATE_NAME "canfd_data_bitrate_mbps"
+#define CANFD_BITRATE_NAME_LEN 23U
 
 static int32_t s_own;
 

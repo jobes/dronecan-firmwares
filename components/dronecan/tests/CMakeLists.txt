@@ -91,3 +91,23 @@ target_include_directories(test_node_id PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 target_link_libraries(test_node_id PRIVATE canard_host dronecan_msgs_host)
 add_test(NAME node_id COMMAND test_node_id)
+
+# The bit rate detection only exists for a node that has no node id yet (a fixed id is a manual
+# node with a manual rate), which is a compile time firmware configuration just like the
+# anonymous start above, so this test builds the core itself as well.
+add_executable(test_can_bitrate
+    test_can_bitrate.c
+    ${DRONECAN_CORE_SOURCES}
+    fake_port.c
+    unity/unity.c)
+target_compile_definitions(test_can_bitrate PRIVATE
+    DRONECAN_NODE_ID=0
+    DRONECAN_FLASH_LAYOUT_HEADER="dronecan_flash_layout.h")
+target_include_directories(test_can_bitrate PRIVATE
+    ${DRONECAN_DIR}/include
+    ${DRONECAN_DIR}/port
+    ${DRONECAN_BOARD_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/unity)
+target_link_libraries(test_can_bitrate PRIVATE canard_host dronecan_msgs_host)
+add_test(NAME can_bitrate COMMAND test_can_bitrate)

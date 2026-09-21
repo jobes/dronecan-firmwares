@@ -141,14 +141,23 @@ message, so only the referenced ones get linked.
   frame, so no re-init is needed and TAO follows automatically. The board's controller is
   initialized in FD mode without bit rate switching, so both frame formats can leave at any
   time. A build with `-DDRONECAN_CANFD=OFF` is classic only and ignores the call.
-- **The FD data bit rate is a parameter every firmware shares** (`canfd_bitrate`, Mbit/s,
-  0 = the arbitration rate; `components/dronecan/include/dronecan_can_params.h`), and
+- **The FD data bit rate is a parameter every firmware shares** (`canfd_data_bitrate_mbps`,
+  Mbit/s, 0 = the arbitration rate; `components/dronecan/include/dronecan_can_params.h`), and
   `dronecan_set_canfd_data_bitrate()` changes it from application code. The board therefore runs
   its FDCAN on **PLLQ = 40 MHz** (`SystemClock_Config()`: VCO 320 MHz, PLLR /5 keeps SYSCLK at
   64 MHz): a data phase of 5 Mbit/s is exact only on a clock that divides the whole set
   1/2/4/5/8 Mbit/s, and 64 MHz cannot (it would be 4.92 or 5.33 Mbit/s, which no peer tolerates).
   A rate the clock cannot generate is refused, so the parameter answers the rate in force.
   Both ends of the bus have to be reconfigured, and a frame in flight during the change is lost.
+- **The arbitration bit rate is found by the node itself.** A node without a node id cannot be
+  told anything, so `components/dronecan/include/dronecan_can_bitrate.h` sweeps 1 Mbit/s, 500,
+  250 and 125 kbit/s until the bus answers at one of them - a frame that arrived, or one of the
+  node's own that was acknowledged - and remembers the rate that worked in the read only
+  parameter `can_arbitration_bitrate_kbps`, which is also the rate the next boot starts with. It only exists
+  for an allocatee (`DRONECAN_NODE_ID 0` in `App/Inc/fw_config.h`): a node with a fixed node id
+  is a manual node with a manual rate, and neither the sweep nor the parameter is built in. The
+  board's `MX_FDCAN1_Init()` still programmes 1 Mbit/s, so a DroneCAN bus that runs at the
+  standard rate is not affected in any way.
 - `board/stm32g0b1/CMakeLists.txt` is hand maintained: CubeMX regeneration writes a project
   `CMakeLists.txt` into the board directory and would overwrite it. The CubeMX generated
   `cmake/stm32cubemx/CMakeLists.txt` is used as it is (added as a subdirectory, so its relative

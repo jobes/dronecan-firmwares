@@ -7,12 +7,15 @@
 
 #include "dronecan.h"
 #include "dronecan_board.h"
+#include "dronecan_can_bitrate.h"
 #include "dronecan_can_params.h"
 #include "dronecan_params.h"
 #include "msg_static_pressure.h"
 
-/* The pressure publisher's period. The CAN transport parameters (canfd, canfd_bitrate) are the
- * shared ones, see dronecan_can_params.h. */
+/* The pressure publisher's period. The CAN transport parameters (canfd_enabled,
+ * canfd_data_bitrate_mbps) and the arbitration bit rate the node found
+ * (can_arbitration_bitrate_kbps) are the shared ones, see dronecan_can_params.h and
+ * dronecan_can_bitrate.h. */
 
 #define PUBLISH_PERIOD_MIN_MS 10
 #define PUBLISH_PERIOD_MAX_MS 1000
@@ -49,6 +52,7 @@ void app_params_install(void)
     dronecan_params_install(s_params, (uint16_t)(sizeof(s_params) / sizeof(s_params[0])));
     /* Appended, not merged: the firmware's own table stays index 0. */
     dronecan_can_params_install();
+    dronecan_can_bitrate_install();
 }
 
 void app_params_load(void)

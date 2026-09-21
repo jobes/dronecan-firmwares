@@ -15,6 +15,7 @@ code. See `../../README.md` for the repository layout.
 | `include/dronecan_handlers.h`      | Handler registry types                                                             |
 | `include/dronecan_params.h`        | The firmware's parameter table, see Parameters                                     |
 | `include/dronecan_can_params.h`    | The shared CAN transport parameters, see Parameters                                |
+| `include/dronecan_can_bitrate.h`   | The arbitration bit rate the node finds for itself, see Arbitration bit rate       |
 | `include/dronecan_ota.h`           | The update over DroneCAN: the file.Read client and the target contract             |
 | `include/dronecan_ota_record.h`    | The record in the state page, shared with the bootloader, HAL free                 |
 | `include/dronecan_param_store.h`   | Record layout, ring order and the medium contract, HAL free                        |
@@ -22,7 +23,8 @@ code. See `../../README.md` for the repository layout.
 | `src/dronecan.c`                   | Transport pump, RX ring, scheduler, TX defaults, restart, client requests          |
 | `src/dronecan_handlers.c`          | The core support matrix plus the per firmware fallback hook                        |
 | `src/dronecan_params.c`            | Parameter lookup, range checks, defaults, the persistent blob                      |
-| `src/dronecan_can_params.c`        | The shared `canfd` + `canfd_bitrate` parameters and the calls behind them          |
+| `src/dronecan_can_params.c`        | The shared `canfd_enabled` and `canfd_data_bitrate_mbps` parameters                |
+| `src/dronecan_can_bitrate.c`       | The sweep for the rate of the bus, the parameter it is remembered in               |
 | `src/dronecan_param_store.c`       | Record framing, CRC, the ring and the medium calls                                 |
 | `src/dronecan_ota.c`               | The download session, the retry timer and the probation of an installed image      |
 | `src/dronecan_ota_record.c`        | Serializing and validating the record                                              |
@@ -33,7 +35,7 @@ code. See `../../README.md` for the repository layout.
 | `port/dronecan_port_stm32_fdcan.c` | FDCAN1 + IRQ + IWDG, the transport of this board                                   |
 | `port/dronecan_flash_stm32.h`      | The two flash operations the ports share (bank/page lookup, page erase, program)   |
 | `port/dronecan_iwdg.h`             | HAL free IWDG timing math, pinned by the host tests                                |
-| `port/dronecan_fdcan_timing.h`     | HAL free FDCAN data phase timing math, pinned by the host tests                    |
+| `port/dronecan_fdcan_timing.h`     | HAL free FDCAN timing math (both phases), pinned by the host tests                 |
 | `port/dronecan_iwdg_stm32.h`       | Re-arming the running IWDG, for the flash medium and the update target             |
 | `port/dronecan_port_stm32_flash.c` | The flash medium of the parameter store, see Parameters in flash                   |
 | `port/dronecan_port_stm32_ota.c`   | The update target: the other bank's app region, see Firmware update                |
@@ -95,18 +97,31 @@ the firmware's configuration, not a copy of it.
 - **Shared tables are appended, not merged.** `dronecan_params_install()` clears the list and
   its table owns index 0; `dronecan_params_add()` appends after it (`DRONECAN_PARAM_MAX_TABLES`
   tables in total), which is what lets a module bring its own static descriptors. The CAN
-  transport parameters come that way: `include/dronecan_can_params.h` installs `canfd` (bool,
-  default `DRONECAN_CANFD_DEFAULT`) and `canfd_bitrate` (int, Mbit/s, 0..5, default 0 = the
-  arbitration rate) with one `dronecan_can_params_install()` call per firmware. Both take
-  effect on the next transfer: the data phase bit rate is programmed into the controller while
-  it runs, and a rate its clock cannot generate is refused, so the answer carries the rate in
-  force.
+  transport parameters come that way: `include/dronecan_can_params.h` installs `canfd_enabled`
+  (bool, default `DRONECAN_CANFD_DEFAULT`, i.e. whether CAN FD frames are sent) and
+  `canfd_data_bitrate_mbps` (int, Mbit/s, 0..5, default 0 = the arbitration rate, the _data_
+  phase of CAN FD) with one `dronecan_can_params_install()` call per firmware. The arbitration
+  phase rate is not a parameter of this kind: a node finds that one itself, see Arbitration bit
+  rate. Both take effect on the next transfer: the data phase bit rate is programmed into the
+  controller while it runs, and a rate its clock cannot generate is refused, so the answer
+  carries the rate in force.
 - **Unknown is an answer, not an error.** An unknown name, an index past the table or an
   uninstalled table (count 0) answer with an empty name and an empty value, which is how the
   DSDL spells "no such parameter".
 - **A refused write is visible.** Out of range, read only, a string longer than
   `string_capacity` or a value of a type the parameter does not declare: the write is dropped
   and the response still carries the value in force, which is what the client needs to see.
+- **`READ_ONLY` is storage the firmware owns, not a hidden parameter.** A client that walks the
+  table sees it and can read it; every write is refused and answered with the value in force, so
+  a user and the node can never fight over the same value. The answer also reports that value as
+  the default, the minimum and the maximum - a value nobody can change has exactly one possible
+  value, and a client that sees all three of them equal knows there is nothing to choose. A
+  numeric range is deliberately _not_ declared for such a parameter: the store has to be able to
+  restore whatever the firmware found, and a declared range would drop a value outside it. The
+  store still saves and restores the value, which is what makes the flag usable for a value the
+  firmware itself found - the detected CAN bit rate is the first one
+  (`can_arbitration_bitrate_kbps`, see below). The flag is checked in the service's write path
+  (`dronecan_param_set_*()`), not in the writers the restore uses.
 - **`on_change` runs after a successful write**, and also for each parameter an ERASE resets,
   which is what makes e.g. a runtime CAN FD switch take effect immediately.
 - **SAVE is honest about persistence.** `dronecan_params_set_store()` registers the backend;
@@ -146,7 +161,9 @@ same code in BatteryNode, ESCNode and RangeFinder):
   the DSDL's way of saying "no such parameter".
 - **`default_value`, `min_value` and `max_value` are optional** and are reported when the
   descriptor declares them; min/max stay empty for bool and string parameters, as the DSDL
-  requires, and the reference example does not implement them at all.
+  requires, and the reference example does not implement them at all. A read only parameter is
+  the one exception: it answers the value in force as all three, so the wire itself says that
+  there is nothing to choose (see the READ_ONLY bullet above).
 - **`ExecuteOpcode` acts on the opcode.** `argument` is reserved for opcodes that do not exist
   yet, so a non zero one does not fail a defined opcode, and the response always carries zero
   (the DSDL wants zero when `ok` is true, and no error code is defined for the false case).
@@ -226,6 +243,62 @@ publisher with `app_params_publish_period_us()`, i.e. with the restored period.
   the app region an update writes, and `board/stm32g0b1/STM32G0B1xx_FLASH.ld` links the image into
   its own 96 KB region (leaving room for the 16 KB the parameters take), so it can never grow
   over them.
+
+## Arbitration bit rate
+
+Every node on a bus has to be timed for the same rate, and a node that has no node id yet cannot
+be told which one that is: if its controller is initialized with the wrong rate, its allocation
+requests are noise to everybody else and their frames are noise to it. It is the only one that
+can find out, and it has what it needs for that: its own attempt to be heard.
+`include/dronecan_can_bitrate.h` + `src/dronecan_can_bitrate.c` run that search, so a node moved
+to a bus that runs at another rate finds it and is allocated anyway.
+
+- **Only for an allocatee.** The module is `#if DRONECAN_DNA`, i.e. it exists for a node whose
+  node id is 0. A node with a fixed id is a manual node with a manual rate: it has no allocation
+  to prove anything with, so it keeps the timing its FDCAN init programmed - and neither the
+  sweep nor the parameter is compiled in. `DRONECAN_CAN_BITRATE_AUTO` (default 1) turns both off
+  for an allocatee as well.
+- **The sweep** walks `DRONECAN_CAN_BITRATE_CANDIDATES_KBPS` (1 Mbit/s, 500, 250, 125 kbit/s),
+  starting with the rate the parameter holds, and programmes each one through the port's
+  `set_bitrate()` hook. A candidate gets `DRONECAN_CAN_BITRATE_ATTEMPT_US` (1.2 s), longer than
+  the 600..1000 ms request period of the DNA client, so at least one request and its answer fit
+  in every window. A rate the controller's clock cannot divide exactly is refused by the port and
+  skipped, and after the last candidate the sweep starts over: a node that hears nothing
+  anywhere keeps looking, which is how it finds a bus that only comes alive later.
+- **Proven means answered.** A candidate is accepted as soon as the transport counters move: a
+  frame was received, or one of ours was acknowledged (a frame nobody acknowledges never
+  completes - it drives TEC into bus-off instead). The address of a completed allocation counts
+  as well and is checked on every pass, because it is the strongest proof there is and it can
+  land between two samples of the counters. `DRONECAN_CAN_BITRATE_SAMPLE_US` (20 ms) is how
+  often those counters are read; they only grow, so this decides how late an answer is noticed,
+  not whether it is.
+- **Proven does not mean "has a node id".** Once the bus has answered at a rate, changing it
+  could not help: an allocator that stays silent is a different problem, and the DNA client
+  keeps retrying on its own. So the sweep stops at the first rate that worked and never starts
+  again - a rate is never changed under a running transport.
+- **The parameter is read only.** `can_arbitration_bitrate_kbps` (int, kbit/s, default
+  `DRONECAN_CAN_BITRATE_DEFAULT_KBPS` = 1000) always holds the rate in force, including the one
+  an attempt is being made at, so it is never a "not known yet" placeholder, and a client sees
+  which rate the node ended up on. A write is refused, so the value belongs to the bus and not to
+  a user, and the response repeats the rate as the default, the minimum and the maximum as well,
+  so a client sees at a glance that there is nothing to choose here; ERASE puts the parameter back
+  to the default and the next boot starts looking from there.
+- **Remembered once.** The rate that worked is written to the store (one save, only when it
+  differs from the rate the node booted with, and only when a store is attached), which is what
+  makes the next boot fast: the stored value is the first candidate. The write is held back until
+  the node has its address, so the page erase that blocks the main loop cannot land in the middle
+  of the allocation that proved the rate; `DRONECAN_CAN_BITRATE_SAVE_DELAY_US` (3 s) is the
+  deadline for a node that only heard other nodes.
+- **Nothing is disturbed.** The node transmits nothing of its own during a sweep - the only frame
+  that can leave is a DNA request, which is what an anonymous node sends anyway - and a wrong rate
+  is left behind after one window. The one cost is that a controller at the wrong rate ends in
+  bus-off (TEC 248), which is why the port's `set_bitrate()` cancels the pending requests and
+  leaves INIT: the next attempt has to be able to transmit, otherwise the sweep could never
+  succeed.
+- **Host tested** (`tests/test_can_bitrate.c`): the boot rate is tried first, a bus at 500 kbit/s
+  is found and written down, the second boot needs one attempt and no write, a silent bus keeps
+  walking the candidates, a received frame locks the rate, a refused rate is skipped, a node id
+  locks and remembers, and a port without the hook is left alone.
 
 ## Firmware update
 
@@ -375,11 +448,15 @@ table, the setters, the blob, the whole record ring and the update session. A ne
 three contracts, all plain function pointer structs:
 
 - **`DroneCanPort`** (`include/dronecan_port.h`) - the transport: init, tx, free running micros,
-  optional reset, unique id, watchdog, TX completion reporting and the CAN FD data phase bit rate
-  (`set_data_bitrate`, which is what `canfd_bitrate` and `dronecan_set_canfd_data_bitrate()` go
-  through; `port/dronecan_fdcan_timing.h` has the HAL free bit timing math for an M_CAN/FDCAN).
-  One file per controller, `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG) is the STM32
-  one. A platform without the hook leaves every data bit rate refused.
+  optional reset, unique id, watchdog, TX completion reporting and two bit rate hooks: the CAN FD
+  data phase (`set_data_bitrate`, which is what `canfd_data_bitrate_mbps` and
+  `dronecan_set_canfd_data_bitrate()` go through) and the arbitration phase (`set_bitrate`, which
+  the sweep in `dronecan_can_bitrate.c` programmes and which has to leave the controller able to
+  transmit at the new rate, i.e. out of bus-off and without the requests of the previous attempt
+  pending). `port/dronecan_fdcan_timing.h` has the HAL free bit timing math for both phases of an
+  M_CAN/FDCAN. One file per controller, `port/dronecan_port_stm32_fdcan.c` (FDCAN1 + IRQ + IWDG)
+  is the STM32 one. A platform without a hook leaves the rates of that phase refused, and without
+  `set_bitrate` the node runs at the rate its init programmed.
 - **`DroneCanOtaTarget`** (`include/dronecan_ota.h`) - the update storage: `begin`, `write`,
   `commit`, `discard` for the download, and `unconfirmed`, `confirm`, `undo` for the probation of
   an installed image. `port/dronecan_port_stm32_ota.c` is the example: the app region of the
@@ -442,7 +519,7 @@ Two things no port can avoid:
   relevant, so canard, the generated messages and every application file have to agree, and
   `DRONECAN_CANFD_DEFAULT` (and `DRONECAN_CANFD_DATA_BITRATE_DEFAULT`) then have to stay 0. There
   is no data phase to program either, so `dronecan_set_canfd_data_bitrate()` answers false for
-  every rate and `canfd_bitrate` only ever reports 0. Responses still mirror the transport of the
+  every rate and `canfd_data_bitrate_mbps` only ever reports 0. Responses still mirror the transport of the
   request, so a classic node answers a classic requester.
 - **The platform widens the watchdog itself.** A flash operation that blocks longer than the
   configured period cannot kick it, and only the platform knows its watchdog (the parameter
@@ -537,7 +614,7 @@ only use the committed output in `thirdparty/dronecan_msgs`.
   peripheral re-init. FD needs an FD capable transceiver.
 - **The FD data phase bit rate is a runtime setting too.** `dronecan_set_canfd_data_bitrate(bps)`
   (0 = the arbitration rate) programs DBTP/TDCR and switches CCCR.BRS through a short INIT/CCE
-  trip, and every FD frame then carries BRS with it; the `canfd_bitrate` parameter is the
+  trip, and every FD frame then carries BRS with it; the `canfd_data_bitrate_mbps` parameter is the
   shared front end for it. The rate has to be exact - the data phase is a property of the whole
   bus - so a rate the controller clock cannot divide is refused instead of rounded, and that is
   why the STM32G0B1 board runs its FDCAN on PLLQ = 40 MHz (`SystemClock_Config()`):

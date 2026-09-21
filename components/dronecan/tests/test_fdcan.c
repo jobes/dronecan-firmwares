@@ -44,7 +44,7 @@ static void assert_timing(uint32_t clock_hz, uint32_t bitrate_bps)
 
 static void test_board_clock_reaches_every_parameter_rate(void)
 {
-    /* The whole 0..5 range of the canfd_bitrate parameter, plus 8 Mbit/s. */
+    /* The whole 0..5 range of the canfd_data_bitrate_mbps parameter, plus 8 Mbit/s. */
     assert_timing(BOARD_FDCAN_CLOCK_HZ, 1000000U);
     assert_timing(BOARD_FDCAN_CLOCK_HZ, 2000000U);
     assert_timing(BOARD_FDCAN_CLOCK_HZ, 4000000U);
@@ -120,6 +120,87 @@ static void test_unreachable_and_invalid_inputs_are_refused(void)
     TEST_ASSERT_FALSE(dronecan_fdcan_data_timing(1000000U, 5000000U, &timing));
 }
 
+/* ------------------------------------------------------- arbitration phase timing */
+
+static uint32_t nominal_rate_of(const DroneCanFdcanNominalTiming *timing, uint32_t clock_hz)
+{
+    return clock_hz / ((uint32_t)timing->nbrp * (1U + timing->ntseg1 + timing->ntseg2));
+}
+
+static uint32_t nominal_sample_point_permille(const DroneCanFdcanNominalTiming *timing)
+{
+    const uint32_t quanta = 1U + timing->ntseg1 + timing->ntseg2;
+    return (1000U * (1U + timing->ntseg1)) / quanta;
+}
+
+/* Classic CAN samples at 87.5 % of the bit, which is what every node on the bus is built for:
+ * a timing computed for another point would only be "close" to the rate, not the same one. */
+static void assert_nominal_timing(uint32_t clock_hz, uint32_t bitrate_bps)
+{
+    DroneCanFdcanNominalTiming timing;
+
+    TEST_ASSERT_TRUE(dronecan_fdcan_nominal_timing(clock_hz, bitrate_bps, &timing));
+    TEST_ASSERT_EQUAL_UINT32(bitrate_bps, nominal_rate_of(&timing, clock_hz));
+
+    TEST_ASSERT_TRUE(timing.nbrp >= 1U);
+    TEST_ASSERT_TRUE(timing.nbrp <= DRONECAN_FDCAN_NBRP_MAX);
+    TEST_ASSERT_TRUE(timing.ntseg1 >= 1U);
+    TEST_ASSERT_TRUE(timing.ntseg1 <= DRONECAN_FDCAN_NTSEG1_MAX);
+    TEST_ASSERT_TRUE(timing.ntseg2 >= 1U);
+    TEST_ASSERT_TRUE(timing.ntseg2 <= DRONECAN_FDCAN_NTSEG2_MAX);
+    TEST_ASSERT_TRUE(timing.nsjw >= 1U);
+    TEST_ASSERT_TRUE(timing.nsjw <= timing.ntseg2);
+
+    /* The rounding to a whole quantum is what the window below tolerates. */
+    TEST_ASSERT_TRUE(nominal_sample_point_permille(&timing) >= 850U);
+    TEST_ASSERT_TRUE(nominal_sample_point_permille(&timing) <= 890U);
+}
+
+static void test_the_board_clock_reaches_the_swept_rates(void)
+{
+    /* What dronecan_can_bitrate.h sweeps, plus 800 kbit/s, which the same clock divides too. */
+    assert_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 1000000U);
+    assert_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 800000U);
+    assert_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 500000U);
+    assert_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 250000U);
+    assert_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 125000U);
+}
+
+static void test_the_standard_rate_is_the_value_the_board_boots_with(void)
+{
+    DroneCanFdcanNominalTiming timing;
+
+    /* 40 MHz / 1 Mbit/s = 40 quanta at prescaler 1, 5 of them in phase segment 2: exactly the
+     * NBTP the FDCAN init of this board programmes, so finding the rate the node is already on
+     * writes the same register value back. */
+    TEST_ASSERT_TRUE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 1000000U, &timing));
+    TEST_ASSERT_EQUAL_UINT16(1U, timing.nbrp);
+    TEST_ASSERT_EQUAL_UINT16(34U, timing.ntseg1);
+    TEST_ASSERT_EQUAL_UINT16(5U, timing.ntseg2);
+    TEST_ASSERT_EQUAL_UINT16(2U, timing.nsjw);
+
+    /* The slower rates step the prescaler up rather than pushing phase segment 2 past the 12.5 %
+     * of the bit it takes: 40 MHz / 125 kbit/s is 320 quanta, more than the 256 of NTSEG1. */
+    TEST_ASSERT_TRUE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 125000U, &timing));
+    TEST_ASSERT_EQUAL_UINT16(2U, timing.nbrp);
+    TEST_ASSERT_EQUAL_UINT16(139U, timing.ntseg1);
+    TEST_ASSERT_EQUAL_UINT16(20U, timing.ntseg2);
+}
+
+static void test_a_rate_the_clock_cannot_divide_is_refused(void)
+{
+    DroneCanFdcanNominalTiming timing;
+
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 0U, &timing));
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(0U, 1000000U, &timing));
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 1000000U, NULL));
+
+    /* 333, 600 and 750 kbit/s do not divide 40 MHz at any prescaler. */
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 333333U, &timing));
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 600000U, &timing));
+    TEST_ASSERT_FALSE(dronecan_fdcan_nominal_timing(BOARD_FDCAN_CLOCK_HZ, 750000U, &timing));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -128,5 +209,8 @@ int main(void)
     RUN_TEST(test_the_most_quanta_per_bit_win);
     RUN_TEST(test_slow_rates_use_the_prescaler_and_no_tdc);
     RUN_TEST(test_unreachable_and_invalid_inputs_are_refused);
+    RUN_TEST(test_the_board_clock_reaches_the_swept_rates);
+    RUN_TEST(test_the_standard_rate_is_the_value_the_board_boots_with);
+    RUN_TEST(test_a_rate_the_clock_cannot_divide_is_refused);
     return UNITY_END();
 }

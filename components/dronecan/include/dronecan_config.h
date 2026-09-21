@@ -149,6 +149,53 @@
 #error "DRONECAN_CANFD_DATA_BITRATE_DEFAULT is set but this build has CANARD_ENABLE_CANFD=0"
 #endif
 
+/* Detection of the arbitration bit rate (dronecan_can_bitrate.h). A node that has no node id
+ * yet sweeps the candidates below until the bus proves one of them - a frame was received, or a
+ * frame the node sent was acknowledged - and remembers the rate that worked. Off keeps the
+ * module and its parameter out of the image and the node then runs at the rate its port was
+ * initialized with. A node with a fixed node id is a manual node, so the module is compiled out
+ * there as well. Only the arbitration phase is detected: the CAN FD data phase bit rate stays
+ * where dronecan_set_canfd_data_bitrate() puts it. */
+#ifndef DRONECAN_CAN_BITRATE_AUTO
+#define DRONECAN_CAN_BITRATE_AUTO 1
+#endif
+
+/* In kbit/s: what the parameter of the module reports before the first sweep, what the FDCAN
+ * init of this board programs, and the first rate a sweep falls back on. */
+#ifndef DRONECAN_CAN_BITRATE_DEFAULT_KBPS
+#define DRONECAN_CAN_BITRATE_DEFAULT_KBPS 1000
+#endif
+
+/* The rates a sweep tries, in kbit/s, in this order. DroneCAN runs at 1 Mbit/s; the slower ones
+ * are what a bus a node was moved onto may be wired for. Duplicates of the default are skipped,
+ * and a rate the controller's clock cannot generate exactly is skipped by the port. */
+#ifndef DRONECAN_CAN_BITRATE_CANDIDATES_KBPS
+#define DRONECAN_CAN_BITRATE_CANDIDATES_KBPS {1000, 500, 250, 125}
+#endif
+
+/* Microseconds one candidate is given before the sweep moves on. The DNA client asks for a node
+ * id every 600..1000 ms (uavcan.protocol.dynamic_node_id.Allocation), so a window longer than
+ * one request period guarantees that at least one request went out at that rate and could be
+ * answered: an answer received, or a request acknowledged, ends the sweep at once. */
+#ifndef DRONECAN_CAN_BITRATE_ATTEMPT_US
+#define DRONECAN_CAN_BITRATE_ATTEMPT_US 1200000
+#endif
+
+/* Microseconds to wait for the node id after the rate was proven before writing it to the store.
+ * The write blocks the main loop (a flash page erase), so it must not land in the middle of an
+ * allocation that is still running. A node that only heard other nodes has none in flight and
+ * waits this long for nothing. */
+#ifndef DRONECAN_CAN_BITRATE_SAVE_DELAY_US
+#define DRONECAN_CAN_BITRATE_SAVE_DELAY_US 3000000
+#endif
+
+/* Microseconds between two samples of the transport counters that decide whether a rate is the
+ * bus. They only grow, so the sample rate decides how late the answer is noticed, not whether it
+ * is noticed; sampling per main loop pass would copy the statistics for nothing. */
+#ifndef DRONECAN_CAN_BITRATE_SAMPLE_US
+#define DRONECAN_CAN_BITRATE_SAMPLE_US 20000
+#endif
+
 #if DRONECAN_NODE_ID < 0 || DRONECAN_NODE_ID > 127
 #error "DRONECAN_NODE_ID must be 0 (unset, DNA) or in range 1..127"
 #endif

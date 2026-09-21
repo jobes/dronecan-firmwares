@@ -9,6 +9,9 @@
 #if DRONECAN_DNA
 #include "msgs/msg_dynamic_node_id_allocation.h"
 #endif
+#if DRONECAN_DNA && DRONECAN_CAN_BITRATE_AUTO
+#include "dronecan_can_bitrate.h"
+#endif
 #if DRONECAN_OTA
 #include "dronecan_ota.h"
 #endif
@@ -364,6 +367,12 @@ void dronecan_spin_once(void)
 
     /* After the received frames, so a just granted allocation is visible to both the request
      * timer and the periodic schedule below. */
+#if DRONECAN_DNA && DRONECAN_CAN_BITRATE_AUTO
+    /* Before the DNA client: the rate an attempt switches to is then the one the request of
+     * this pass leaves at, so no request is wasted on a rate that is being left. */
+    dronecan_can_bitrate_spin();
+#endif
+
 #if DRONECAN_DNA
     dronecan_dna_spin();
 #endif

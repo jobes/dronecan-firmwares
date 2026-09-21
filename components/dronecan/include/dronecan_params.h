@@ -28,6 +28,13 @@ typedef enum
 
 /* The HAS_* flags only decide what a GetSet response reports. The default/min/max values
  * themselves are always in force, so a zero initialized table entry erases to zero/false/empty. */
+/* READ_ONLY: the service refuses every write, the answer then carries the value in force. The
+ * value is not hidden - a client that enumerates the table still sees it - and the store still
+ * saves and restores it like any other, so a read only parameter is firmware owned storage that
+ * a user cannot fight over (dronecan_can_bitrate.h stores the detected bit rate in one). What the
+ * response reports as its default, minimum and maximum is the value in force, not the descriptors
+ * below: a value nobody can change has exactly one possible value, and a client that sees the
+ * three of them equal knows there is nothing to choose. */
 #define DRONECAN_PARAM_FLAG_READ_ONLY (1U << 0)
 #define DRONECAN_PARAM_FLAG_HAS_DEFAULT (1U << 1)
 #define DRONECAN_PARAM_FLAG_HAS_MIN (1U << 2) /* REAL and INT only */
@@ -100,8 +107,10 @@ bool dronecan_params_load(void);
  * serialize() returns the bytes written or 0 when it does not fit the capacity.
  * deserialize() refuses a structurally broken or truncated blob without touching the table and
  * skips entries it does not know, entries whose type changed and strings that no longer fit
- * the buffer: those keep their initialized value. Values are applied through the setters, so a
- * value outside a range the firmware narrowed stays at the default. */
+ * the buffer: those keep their initialized value. Values are applied through the same writers
+ * the setters use, minus the read only check: a read only parameter is restored, which is what
+ * makes it usable as firmware owned storage, while a value outside a range the firmware
+ * narrowed still stays at the default. */
 uint16_t dronecan_params_serialize(uint8_t *buffer, uint16_t capacity);
 bool dronecan_params_deserialize(const uint8_t *buffer, uint16_t length);
 
