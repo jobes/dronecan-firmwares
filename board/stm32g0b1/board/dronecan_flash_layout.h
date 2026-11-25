@@ -3,7 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Flash map for STM32G0B1CC: 256 KB, 128 pages x 2 KB, dual bank (2 x 128 KB).
+/* Flash map for STM32G0B1CC (256 KB) and STM32G0B1CE (512 KB), 2 KB pages.
+ * DRONECAN_STM32_FLASH_KB selects the device; the default preserves the CC layout.
+ * The addresses below illustrate the 256 KB device; CE has 256 KB per bank,
+ * a 224 KB app region, config at 0x0803C000 and the other bank at 0x08040000.
  *
  * The board's map: the firmware passes this file to the component as
  * DRONECAN_FLASH_LAYOUT_HEADER, so the parameters, the download and the bootloader all agree on
@@ -40,7 +43,13 @@
  */
 
 #define DRONECAN_FLASH_BASE 0x08000000UL
-#define DRONECAN_FLASH_SIZE (256UL * 1024UL)
+#ifndef DRONECAN_STM32_FLASH_KB
+#define DRONECAN_STM32_FLASH_KB 256
+#endif
+#if (DRONECAN_STM32_FLASH_KB != 256) && (DRONECAN_STM32_FLASH_KB != 512)
+#error "STM32G0B1 OTA supports only 256 KB and 512 KB dual-bank devices"
+#endif
+#define DRONECAN_FLASH_SIZE (DRONECAN_STM32_FLASH_KB * 1024UL)
 #define DRONECAN_FLASH_PAGE (2UL * 1024UL)
 #define DRONECAN_FLASH_BANK_SIZE (DRONECAN_FLASH_SIZE / 2UL)
 #define DRONECAN_FLASH_PAGE_COUNT (DRONECAN_FLASH_SIZE / DRONECAN_FLASH_PAGE)

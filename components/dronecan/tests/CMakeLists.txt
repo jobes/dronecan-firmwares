@@ -11,6 +11,10 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug)
 endif()
 
+# Exercise either device density, including the full OTA/rollback suite.
+set(DRONECAN_STM32_FLASH_KB 256 CACHE STRING "STM32G0B1 flash density in KB")
+add_compile_definitions(DRONECAN_STM32_FLASH_KB=${DRONECAN_STM32_FLASH_KB})
+
 enable_testing()
 
 set(DRONECAN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)

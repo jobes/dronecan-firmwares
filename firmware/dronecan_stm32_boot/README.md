@@ -134,3 +134,12 @@ before flipping, which is what makes that bank bootable on its own. Writing an a
 - Recovery when there is no startable image at all: the board resets into this bootloader forever
   and only the debugger gets it back (SWD, `st-flash`), which is also why the bootloader sits at
   the reset vector and never erases itself.
+
+## STM32G0B1CE (512 KB)
+
+The default Debug/Release presets retain the STM32G0B1CC 256 KB layout. For
+`dronecan_stm32_rdacvdemulator` on STM32G0B1CEU6, use `Debug-CE` or `Release-CE`
+for both configuration and build. These use two 256 KB banks and a 224 KB image region;
+the bootloader still goes at `0x08000000` and the application at `0x08004000`.
+Do not mix the CC bootloader with a CE application. The matching density is selected
+by `DRONECAN_STM32_FLASH_KB=512`.

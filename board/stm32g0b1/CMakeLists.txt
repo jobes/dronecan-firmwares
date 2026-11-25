@@ -1,3 +1,14 @@
+# Select the device density for both the application and its bootloader. Existing projects
+# default to STM32G0B1CC; the RDAC emulator selects STM32G0B1CE explicitly.
+if(NOT DEFINED DRONECAN_STM32_FLASH_KB)
+    set(DRONECAN_STM32_FLASH_KB 256 CACHE STRING "STM32G0B1 flash density in KB (256 or 512)")
+endif()
+if(NOT DRONECAN_STM32_FLASH_KB MATCHES "^(256|512)$")
+    message(FATAL_ERROR "DRONECAN_STM32_FLASH_KB must be 256 or 512")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    DRONECAN_STM32_FLASH_KB=${DRONECAN_STM32_FLASH_KB})
+
 # Shared STM32G0B1 board support, used by every firmware of this board and by the bootloader:
 # CubeMX output (Core, Drivers, startup), the HAL and the linker scripts. A firmware sets
 # DRONECAN_APP_DIR and CMAKE_PROJECT_NAME before adding this directory; main.c only calls
@@ -75,9 +86,13 @@ target_compile_definitions(stm32cubemx INTERFACE
     USER_VECT_TAB_ADDRESS
     VECT_TAB_OFFSET=0x4000U)
 
+math(EXPR DRONECAN_APP_FLASH_KB "${DRONECAN_STM32_FLASH_KB} / 2 - 16 - 16")
+configure_file(${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld
+    ${CMAKE_CURRENT_BINARY_DIR}/STM32G0B1xx_FLASH.ld @ONLY)
+
 # The linker script is a board property, not a toolchain one. LINK_DEPENDS makes a relink
 # happen after an edit to it: -T alone leaves ninja unaware of the file.
 target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
-    -T${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld)
+    -T${CMAKE_CURRENT_BINARY_DIR}/STM32G0B1xx_FLASH.ld)
 set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY
-    LINK_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/STM32G0B1xx_FLASH.ld)
+    LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/STM32G0B1xx_FLASH.ld)

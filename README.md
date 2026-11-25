@@ -12,6 +12,7 @@ thirdparty/                    libcanard, DSDL, dronecan_dsdlc (submodules) + ge
 firmware/dronecan_stm32_boot/  bootloader: applies the update record and starts the application
 firmware/dronecan_stm32_ias/   application: indicated airspeed node (CAN FD, node ID 42)
 firmware/dronecan_stm32_alt/   application: static pressure node    (classic CAN, DNA node ID)
+firmware/dronecan_stm32_rdacvdemulator/  application: base node for STM32G0B1CEU6, no measurements
 ```
 
 Each firmware is a standalone CMake root project, and so is the bootloader: the directory name
@@ -33,7 +34,11 @@ firmware/dronecan_stm32_ias/
 | `dronecan_stm32_ias` | `uavcan.equipment.air_data.IndicatedAirspeed` | 1021    | classic, FD ready |
 | `dronecan_stm32_alt` | `uavcan.equipment.air_data.StaticPressure`    | 1028    | classic           |
 
-Both publish at 20 Hz via `dronecan_add_task()` at the period `publish_period_ms` holds.
+`dronecan_stm32_rdacvdemulator` provides the shared system services without measurement
+publishers. It targets STM32G0B1CEU6 with 512 KB flash and requires the bootloader's
+`Debug-CE` or `Release-CE` preset. See its [build and flashing instructions](firmware/dronecan_stm32_rdacvdemulator/README.md).
+
+Both air data firmwares publish at 20 Hz via `dronecan_add_task()` at the period `publish_period_ms` holds.
 `dronecan_stm32_ias` reads its differential pressure sensor, see Airspeed sensor below; the static
 pressure of `dronecan_stm32_alt` is still the stub in `App/Src/msg_static_pressure.c`. Transport,
 watchdog, CAN FD policy and node identity come from the shared component, and each firmware only

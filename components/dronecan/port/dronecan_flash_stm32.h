@@ -18,8 +18,10 @@ static inline void dronecan_flash_page_of(uint32_t address, uint32_t *out_bank, 
     /* nSWAP_BANK is active low. An erase takes the physical bank, while reads, writes and the
      * code fetch follow the swapped address map, so the two disagree whenever it is set - see
      * dronecan_flash_physical_bank(). */
+    /* 512 KB parts are always dual bank; DUAL_BANK selects the mode only on CC. */
     const bool bank_swap = ((FLASH->OPTR & FLASH_OPTR_nSWAP_BANK) == 0U) &&
-                           ((FLASH->OPTR & FLASH_OPTR_DUAL_BANK) != 0U);
+                           ((DRONECAN_STM32_FLASH_KB == 512) ||
+                            ((FLASH->OPTR & FLASH_OPTR_DUAL_BANK) != 0U));
 
     *out_bank = (dronecan_flash_physical_bank(address, bank_swap) == 2U) ? FLASH_BANK_2
                                                                          : FLASH_BANK_1;

@@ -33,6 +33,12 @@ if(DRONECAN_FLASH_LAYOUT_INCLUDE_DIR)
     target_include_directories(dronecan_core PUBLIC ${DRONECAN_FLASH_LAYOUT_INCLUDE_DIR})
 endif()
 
+# The core and flash ports must agree with the board and its linker script on bank boundaries.
+if(DEFINED DRONECAN_STM32_FLASH_KB)
+    target_compile_definitions(dronecan_core PUBLIC
+        DRONECAN_STM32_FLASH_KB=${DRONECAN_STM32_FLASH_KB})
+endif()
+
 # MCU port, one target per platform so adding a board does not touch the core. Built only
 # when the host provides the HAL target, so a non STM32 host just gets the core.
 #

@@ -6,8 +6,8 @@
 **
 **  Author		: STM32CubeMX
 **
-**  Abstract    : Linker script for STM32G0B1CCUx series
-**                256Kbytes FLASH and 144Kbytes RAM
+**  Abstract    : Linker script for STM32G0B1CC/CE series
+**                256/512Kbytes FLASH and 144Kbytes RAM
 **
 **                Set heap size, stack size and stack location according
 **                to application requirements.
@@ -57,12 +57,12 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 144K
 /* The image lives in the app region of the update map
- * (components/dronecan/include/dronecan_flash_layout.h): 96 KB at 0x08004000, right after the
+ * (board/stm32g0b1/board/dronecan_flash_layout.h): 96 KB (CC) / 224 KB (CE) at 0x08004000, right after the
  * bootloader and its state page, and the parameters sit at the top of the same bank. Both banks
  * carry the same map, so one build runs in either of them after a bank swap. The bootloader
  * starts it from there and the application moves SCB->VTOR to its own base (VECT_TAB_OFFSET in
  * the board CMakeLists), so the image must never be linked anywhere else. */
-FLASH (rx)      : ORIGIN = 0x8004000, LENGTH = 96K
+FLASH (rx)      : ORIGIN = 0x8004000, LENGTH = @DRONECAN_APP_FLASH_KB@K
 }
 
 /* Highest address of the user mode stack */

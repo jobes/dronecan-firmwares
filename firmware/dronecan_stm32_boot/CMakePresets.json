@@ -22,6 +22,20 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "Debug-CE",
+            "inherits": "Debug",
+            "cacheVariables": {
+                "DRONECAN_STM32_FLASH_KB": "512"
+            }
+        },
+        {
+            "name": "Release-CE",
+            "inherits": "Release",
+            "cacheVariables": {
+                "DRONECAN_STM32_FLASH_KB": "512"
+            }
         }
     ],
     "buildPresets": [
@@ -32,6 +46,14 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Debug-CE",
+            "configurePreset": "Debug-CE"
+        },
+        {
+            "name": "Release-CE",
+            "configurePreset": "Release-CE"
         }
     ]
 }
