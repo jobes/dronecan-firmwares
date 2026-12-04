@@ -146,15 +146,25 @@ a PX4/GCS airspeed node.
   period - the times in the table were measured on this board (3,2 ms at 256x up to 36,7 ms at
   32768x, so the default 50 ms runs at 16384x) - and the status bit then confirms the wait, so a
   step that turns out slower than the table costs a poll instead of a stale reading.
-- `airspeed_offset_pa` (float, Pa, default 0) is subtracted from the measured pressure. A
-  differential sensor has a zero error of a few tens of Pa, which is the whole signal at low
-  airspeed, so it is a **ground** calibration: cover the pitot tube (and the static port, both
-  ports then see the same air) and set the parameter until the reading sits at 0 m/s. Covering is
-  what makes the true differential pressure known, and that is the whole diagnostic: **whatever the
-  node reports there is a zero error that has not been taken out** - a non zero reading is the
-  sign of trouble, and even its size is in the number, `|error| = (v / 1.2777531)^2`, so 6 m/s on
-  the ground is 22 Pa of it. Nothing is clamped any more, so the negative half of that error shows
-  up as a value instead of being cut off at 0 m/s.
+- `airspeed_offset_pa` (float, Pa, default 0) is subtracted from the signed measured pressure.
+  It corrects the sensor's zero error; it can be set manually or measured with
+  `airspeed_calibrate`. Calibration requires equal pressure at both ports, protected from
+  airflow, on the ground. Do not trap different pressures by sealing the ports separately.
+- `airspeed_calibrate` (boolean, default false) starts a nonblocking **3 second** zero calibration
+  when set to true. It averages fresh signed sensor pressures **before** offset, absolute value,
+  threshold or scale and replaces `airspeed_offset_pa` with that average. Rewriting true does not
+  restart the timer. It returns to false on completion; setting false manually cancels and keeps
+  the previous offset. A sensor transfer failure cancels too. Completion requires at least three
+  samples spanning at least two seconds and a recent final sample; otherwise the old offset is
+  retained. There is no separate result parameter. During collection the old offset remains in
+  use. This control is never saved or restored: it is always false after boot. Use the existing
+  parameter **SAVE after completion** to persist the new offset.
+- `airspeed_threshold_pa` (integer, Pa, default 0, range 0..255) forces reported IAS to zero when
+  `abs(measured_pressure - airspeed_offset_pa) < airspeed_threshold_pa`. Equality uses the normal
+  speed calculation; 0 disables the threshold. Above the threshold no pressure is subtracted and
+  the normal scale still applies. Variance remains based on the corrected pressure before the
+  threshold. Even the maximum threshold cannot affect calibration, but it can hide a bad zero
+  when inspecting IAS: set it to 0 to check the calibration. The threshold is persisted by SAVE.
 - `airspeed_scale` (float, default 1.0, 0..2) multiplies the reported airspeed; it is the
   installation error of the tube (its position error, a few percent), and it is calibrated **in
   the air**, against a reference: fly reciprocal headings at the speed of interest, `TAS` is the

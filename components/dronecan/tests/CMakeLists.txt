@@ -115,3 +115,10 @@ target_include_directories(test_can_bitrate PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 target_link_libraries(test_can_bitrate PRIVATE canard_host dronecan_msgs_host)
 add_test(NAME can_bitrate COMMAND test_can_bitrate)
+
+# IAS behavior against a fake pressure sensor, using the firmware's actual application sources.
+set(IAS_APP ${DRONECAN_ROOT}/firmware/dronecan_stm32_ias/App)
+add_executable(test_ias test_ias.c ${IAS_APP}/Src/app_params.c ${IAS_APP}/Src/airspeed.c)
+target_include_directories(test_ias PRIVATE ${IAS_APP}/Inc)
+target_link_libraries(test_ias PRIVATE dronecan_test m)
+add_test(NAME ias COMMAND test_ias)

@@ -367,10 +367,15 @@ uint16_t dronecan_params_serialize(uint8_t *buffer, uint16_t capacity)
         return 0U;
     }
 
+    uint8_t stored_count = 0U;
     uint16_t offset = 2U;
     for (uint16_t i = 0U; i < total; i++)
     {
         const DroneCanParamDescriptor *param = param_at(i);
+        if ((param->flags & DRONECAN_PARAM_FLAG_VOLATILE) != 0U)
+        {
+            continue;
+        }
         const uint8_t name_len = (uint8_t)strlen(param->name);
         const uint16_t entry = (uint16_t)(2U + name_len + blob_entry_length(param));
         if ((uint16_t)(offset + entry) > capacity)
@@ -378,14 +383,19 @@ uint16_t dronecan_params_serialize(uint8_t *buffer, uint16_t capacity)
             return 0U;
         }
         offset = (uint16_t)(offset + entry);
+        stored_count++;
     }
 
     buffer[0] = DRONECAN_PARAM_BLOB_FORMAT;
-    buffer[1] = (uint8_t)total;
+    buffer[1] = stored_count;
     offset = 2U;
     for (uint16_t i = 0U; i < total; i++)
     {
         const DroneCanParamDescriptor *param = param_at(i);
+        if ((param->flags & DRONECAN_PARAM_FLAG_VOLATILE) != 0U)
+        {
+            continue;
+        }
         const uint8_t name_len = (uint8_t)strlen(param->name);
         buffer[offset] = name_len;
         memcpy(&buffer[offset + 1U], param->name, name_len);
@@ -427,7 +437,8 @@ bool dronecan_params_deserialize(const uint8_t *buffer, uint16_t length)
             /* Nothing known by this name or of this type is skipped, not refused: the entry
              * may come from another firmware version. */
             const DroneCanParamDescriptor *param = dronecan_param_by_name(name, name_len);
-            if ((param == NULL) || (param->type != type))
+            if ((param == NULL) || (param->type != type) ||
+                ((param->flags & DRONECAN_PARAM_FLAG_VOLATILE) != 0U))
             {
                 continue;
             }

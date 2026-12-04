@@ -3,11 +3,7 @@
 #include "app.h"
 #include "dronecan_config.h"
 
-/* The XGZP6897D reads an offset of a few tens of Pa with the ports at the same pressure, which
- * is the whole signal at low airspeed. It is calibrated on the ground by covering the pitot tube
- * and setting the parameter until the reading sits at 0 m/s (the reading then *is* the error, it
- * can also dip below zero, which no airspeed of a covered pitot can show on its own). The bounds
- * are the sensor's own full scale. */
+/* Signed zero-pressure bias, calibrated from raw samples with equal pressure at both ports. */
 #define AIRSPEED_OFFSET_DEFAULT_PA 0.0f
 #define AIRSPEED_OFFSET_MIN_PA (-4096.0f)
 #define AIRSPEED_OFFSET_MAX_PA 4096.0f
@@ -29,6 +25,9 @@
 #include "dronecan_params.h"
 #include "msg_indicated_airspeed.h"
 
+#define AIRSPEED_CALIBRATION_US 3000000ULL
+#define AIRSPEED_CALIBRATION_MIN_SPAN_US 2000000ULL
+
 /* The airspeed publisher's period. The CAN transport parameters (canfd_enabled,
  * canfd_data_bitrate_mbps) and the arbitration bit rate the node found
  * (can_arbitration_bitrate_kbps) are the shared ones, see dronecan_can_params.h and
@@ -41,6 +40,29 @@
 static int32_t s_publish_period_ms = PUBLISH_PERIOD_DEFAULT_MS;
 static float s_airspeed_offset_pa = AIRSPEED_OFFSET_DEFAULT_PA;
 static float s_airspeed_scale = AIRSPEED_SCALE_DEFAULT;
+static int32_t s_airspeed_threshold_pa;
+static bool s_airspeed_calibrate;
+static bool s_calibration_active;
+static uint64_t s_calibration_start_us;
+static uint64_t s_calibration_first_us;
+static uint64_t s_calibration_last_us;
+static uint32_t s_calibration_count;
+static float s_calibration_sum_pa;
+
+static void on_calibrate_change(void)
+{
+    if (s_airspeed_calibrate && !s_calibration_active)
+    {
+        s_calibration_start_us = dronecan_micros();
+        s_calibration_count = 0U;
+        s_calibration_sum_pa = 0.0f;
+        s_calibration_active = true;
+    }
+    else if (!s_airspeed_calibrate)
+    {
+        s_calibration_active = false;
+    }
+}
 
 static void on_publish_period_change(void)
 {
@@ -80,10 +102,29 @@ static const DroneCanParamDescriptor s_params[] = {
         .max_value = {.real = AIRSPEED_SCALE_MAX},
         .value = &s_airspeed_scale,
     },
+    {
+        .name = "airspeed_calibrate",
+        .type = DRONECAN_PARAM_BOOL,
+        .flags = DRONECAN_PARAM_FLAG_HAS_DEFAULT | DRONECAN_PARAM_FLAG_VOLATILE,
+        .default_value = {.boolean = false},
+        .value = &s_airspeed_calibrate,
+        .on_change = on_calibrate_change,
+    },
+    {
+        .name = "airspeed_threshold_pa",
+        .type = DRONECAN_PARAM_INT,
+        .flags = DRONECAN_PARAM_FLAG_HAS_DEFAULT | DRONECAN_PARAM_FLAG_HAS_MIN |
+                 DRONECAN_PARAM_FLAG_HAS_MAX,
+        .default_value = {.integer = 0},
+        .min_value = {.integer = 0},
+        .max_value = {.integer = 255},
+        .value = &s_airspeed_threshold_pa,
+    },
 };
 
 void app_params_install(void)
 {
+    app_params_calibration_cancel();
     /* SAVE/ERASE go through the core's store; the ring, the sequence and the CRC live in
      * dronecan_param_store.h, the medium of this board in dronecan_board.h. */
     dronecan_param_store_attach(&DRONECAN_BOARD_PARAM_MEDIUM);
@@ -116,6 +157,52 @@ float app_params_airspeed_scale(void)
     return s_airspeed_scale;
 }
 
+int32_t app_params_airspeed_threshold_pa(void)
+{
+    return s_airspeed_threshold_pa;
+}
+
+void app_params_calibration_sample(uint64_t now, float raw_pressure_pa)
+{
+    if (!s_calibration_active || (now - s_calibration_start_us >= AIRSPEED_CALIBRATION_US))
+    {
+        return;
+    }
+    if (s_calibration_count == 0U)
+    {
+        s_calibration_first_us = now;
+    }
+    s_calibration_last_us = now;
+    s_calibration_sum_pa += raw_pressure_pa;
+    s_calibration_count++;
+}
+
+void app_params_calibration_spin(uint64_t now)
+{
+    if (!s_calibration_active || (now - s_calibration_start_us < AIRSPEED_CALIBRATION_US))
+    {
+        return;
+    }
+    /* Require samples spanning the window, not a short burst followed by silence. */
+    if ((s_calibration_count >= 3U) &&
+        (s_calibration_last_us - s_calibration_first_us >= AIRSPEED_CALIBRATION_MIN_SPAN_US) &&
+        (now - s_calibration_last_us <= app_params_publish_period_us() + 200000ULL))
+    {
+        const float offset = s_calibration_sum_pa / (float)s_calibration_count;
+        if ((offset >= AIRSPEED_OFFSET_MIN_PA) && (offset <= AIRSPEED_OFFSET_MAX_PA))
+        {
+            s_airspeed_offset_pa = offset;
+        }
+    }
+    app_params_calibration_cancel();
+}
+
+void app_params_calibration_cancel(void)
+{
+    s_airspeed_calibrate = false;
+    s_calibration_active = false;
+}
+
 #else
 
 /* Nothing to install and nothing to link: the table, the registry and the parameter store stay
@@ -141,6 +228,25 @@ float app_params_airspeed_offset_pa(void)
 float app_params_airspeed_scale(void)
 {
     return AIRSPEED_SCALE_DEFAULT;
+}
+
+int32_t app_params_airspeed_threshold_pa(void)
+{
+    return 0;
+}
+
+void app_params_calibration_sample(uint64_t now, float raw_pressure_pa)
+{
+    (void)now;
+    (void)raw_pressure_pa;
+}
+void app_params_calibration_spin(uint64_t now)
+{
+    (void)now;
+}
+
+void app_params_calibration_cancel(void)
+{
 }
 
 #endif

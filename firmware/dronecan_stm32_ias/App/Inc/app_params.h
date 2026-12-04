@@ -20,3 +20,11 @@ float app_params_airspeed_offset_pa(void);
 /* Airspeed multiplier for the installation error of the pitot tube (position error), 0.0 or more.
  * 1.0 without the parameter service. */
 float app_params_airspeed_scale(void);
+
+/* Threshold only affects reported speed, never raw calibration samples. */
+int32_t app_params_airspeed_threshold_pa(void);
+
+/* Nonblocking three-second calibration. A sensor failure cancels and keeps the old offset. */
+void app_params_calibration_sample(uint64_t now, float raw_pressure_pa);
+void app_params_calibration_spin(uint64_t now);
+void app_params_calibration_cancel(void);

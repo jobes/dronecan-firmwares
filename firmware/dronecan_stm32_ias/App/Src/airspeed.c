@@ -394,6 +394,7 @@ static void airspeed_report_health(uint8_t health)
 
 static void airspeed_failed(uint64_t now)
 {
+    app_params_calibration_cancel();
     if (s_failures < 0xFFU)
     {
         s_failures++;
@@ -497,11 +498,15 @@ static bool airspeed_read(uint64_t now)
 
     /* The burst ends with the sensor's temperature, which nothing here uses. */
     raw = ((int32_t)(int8_t)data[0] << 16) | ((int32_t)data[1] << 8) | (int32_t)data[2];
-    s_pressure_pa = ((float)raw / AIRSPEED_RAW_PER_PA) - app_params_airspeed_offset_pa();
+    const float raw_pressure_pa = (float)raw / AIRSPEED_RAW_PER_PA;
+    app_params_calibration_sample(now, raw_pressure_pa);
+    s_pressure_pa = raw_pressure_pa - app_params_airspeed_offset_pa();
 
     /* The scale is never negative (its range enforces that) and it multiplies the magnitude, so a
      * swapped pitot and static pair still reads the airspeed that belongs to it. */
-    s_airspeed_mps = app_params_airspeed_scale() * airspeed_from_pressure(s_pressure_pa);
+    s_airspeed_mps = (fabsf(s_pressure_pa) < (float)app_params_airspeed_threshold_pa())
+        ? 0.0f
+        : app_params_airspeed_scale() * airspeed_from_pressure(s_pressure_pa);
     s_sample_us = now;
     return true;
 }
@@ -520,6 +525,7 @@ void airspeed_init(void)
 void airspeed_spin(void)
 {
     const uint64_t now = dronecan_micros();
+    app_params_calibration_spin(now);
 
 #if AIRSPEED_SCAN
     if (s_scan_active)

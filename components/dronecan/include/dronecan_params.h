@@ -39,6 +39,8 @@ typedef enum
 #define DRONECAN_PARAM_FLAG_HAS_DEFAULT (1U << 1)
 #define DRONECAN_PARAM_FLAG_HAS_MIN (1U << 2) /* REAL and INT only */
 #define DRONECAN_PARAM_FLAG_HAS_MAX (1U << 3) /* REAL and INT only */
+/* Runtime controls: never saved or restored, but still reset by ERASE. */
+#define DRONECAN_PARAM_FLAG_VOLATILE (1U << 4)
 
 /* One union for all four types: bounds and defaults are compile time constants, and the
  * `text` member is what a string parameter erases to. */
@@ -101,7 +103,7 @@ bool dronecan_params_erase(void);
 bool dronecan_params_load(void);
 
 /* The blob is what a store saves and loads: format byte, entry count, then one entry per
- * parameter with a name (so a table may gain, lose or reorder parameters between firmware
+ * non-volatile parameter with a name (so a table may gain, lose or reorder parameters between firmware
  * versions), its type and its value. Little endian operands, written and read by the same MCU.
  *
  * serialize() returns the bytes written or 0 when it does not fit the capacity.
